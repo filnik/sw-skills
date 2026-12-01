@@ -27,7 +27,8 @@ names no file), `$K/references/mobile-craft.md` and `$K/references/states.md`.
   state first, then the states the brief lists. `Edge cases`: one row per screen, the brief's edge data. A `title1`
   note above each row names the flow or the screen.
 - **Files:** `<screen>-<state>.dc.html`, lower-case kebab names from the brief (`room-list-default.dc.html`,
-  `room-list-empty.dc.html`); variants prefixed `a-`, `b-`, `c-`. Board titles `Room list · Empty`.
+  `room-list-empty.dc.html`); variants prefixed `a-`, `b-`, `c-`. Board titles `Room list · Empty`. The type's
+  required `Main.dc.html` is the first screen of the first page (variant A's first screen in `explore`).
 - **Shared parts:** a bar, row or sheet used on several artboards and not offered by the design system is one
   component file the artboards import, so one change lands everywhere.
 - **Interactive prototype:** only when the brief asks for one.
