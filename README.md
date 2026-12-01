@@ -26,6 +26,7 @@ reading the history, checking production crashes, and knowing where you are.
 | `/dev:pr-review` | Reviews a PR end to end through parallel Codex runs: the ticket's requirements and the fit with the app's flow, test coverage, bugs and missed reuse, and the ticket's checks on real phones. Claude writes the brief, verifies every finding against the code and reports one table. | small fixes on your own PR; a pending review on a colleague's, on your ok |
 | `/dev:tested` | Says whether the current PR was tested on the real phones: which check passed on which phone and build, the phones still missing, and whether it needs one phone, two at once or both Android and iOS. Reads the `device-test` ledger and the conversation. | nothing |
 | `/dev:sub-codex` | Hands a well-scoped sub-task to the Codex CLI (`codex exec`) and brings back only its final summary, so the work is paid from the Codex quota. A prompt hook routes medium tasks between Codex and Claude agents by each side's weekly usage. | what the task asks, never git |
+| `/dev:mobile-design` | Designs mobile screens and flows as a claude.ai Design canvas, laid out the same way every time: Codex writes the brief from the request and the app's code, `artifact-maker` draws on the project's design system with shared mobile rules (platform conventions, states, worst-case data, variants), Codex reviews the artboards. Rules adapted from Impeccable and Emil Kowalski's skills (see its `NOTICE.md`). | a private canvas |
 
 And three agents, which the skills spawn (`dev:<name>` once the plugin is installed):
 
@@ -97,7 +98,7 @@ ln -s "$repo/agents/<name>.md" ~/.claude/agents/<name>.md
 A linked skill keeps its bare name, `/<name>` (and the agent `<name>`). The plugin install namespaces them instead,
 as `/dev:<name>` and `dev:<name>`; with both you get both.
 
-`pr-review`, `tested` and `sub-codex` call their scripts, and each other, through `~/.claude/skills/<name>/…`
+`pr-review`, `tested`, `sub-codex` and `mobile-design` call their scripts, and each other, through `~/.claude/skills/<name>/…`
 paths, so they need the link (or a copy) there. What they need outside the repo (settings lines, a hook, a
 statusline file, a device-test pack) and how to recreate it is in "Setting up sub-codex" and "What pr-review and
 tested need outside the repo" below.
@@ -379,7 +380,7 @@ Both skills are instructions plus, for `tested`, one script. What they call live
    installed, link them too; from a clone, the links are the install:
 
        repo=~/path/to/sw-skills
-       for s in pr-review tested sub-codex device-test; do ln -s "$repo/skills/$s" ~/.claude/skills/$s; done
+       for s in pr-review tested sub-codex device-test mobile-design; do ln -s "$repo/skills/$s" ~/.claude/skills/$s; done
        ln -s "$repo/agents/device-tester.md" ~/.claude/agents/device-tester.md
 
    `pr-review` reads ClickUp tickets through `pick`'s script as `<skill dir>/../pick/scripts/clickup.py`; a link
