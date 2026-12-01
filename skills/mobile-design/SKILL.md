@@ -27,7 +27,9 @@ recommendation first:
 - **Platforms:** what the request or the code says. A shared-UI app (Compose Multiplatform, Flutter, React Native)
   gets one set of screens, plus platform artboards only where the system differs (back, permissions, share sheet,
   pickers, notifications).
-- **Source:** the repo and the existing screens the design starts from, if any.
+- **Source:** the repo and the existing screens the design starts from, if any. For an existing canvas, save its
+  index for the brief: Artifact `read` with `path: "project/canvas.json"`, then copy the saved file to
+  `<run>/source-canvas.json`. The designer reads the artboards itself.
 
 ## 2. Brief
 
@@ -80,6 +82,11 @@ product or the code, the assumptions, the open questions, and the findings decli
 - The user's feedback goes to the same agent, word for word, with SendMessage. In a new session there is no agent
   to continue: start a new one as in step 3 with `Canvas URL` set.
 - A variant picked: the same agent, `Mode: complete` on the picked variant, on the same canvas; then step 4.
+- Handoff to code, on request, once a design is complete: Codex writes `<run>/handoff.md` (tokens, type styles,
+  sizing, states, direction, behaviour, gaps). A canvas made in another session: first save its files into
+  `<run>/canvas/` with Artifact `read`, `paths` and `out_dir`.
+
+  `bash ~/.claude/skills/sub-codex/scripts/sub-codex.sh --cd <repo> --effort high --name md-<slug>-handoff --file ~/.claude/skills/mobile-design/codex/handoff.md "Run folder: <run>"`
 
 The rules in `references/` are adapted from third-party skills: see `NOTICE.md`.
 

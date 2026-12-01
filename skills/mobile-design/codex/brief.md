@@ -13,6 +13,10 @@ product docs: everything it needs about the product comes from you. The run fold
 4. The screens the request touches: the UI code (composables, views), navigation in and out, the screen state model
    (every state the UI can show today and what triggers it), the user-facing strings in the localization resources,
    the data shown (models, real limits: max lengths, counts, units), feature flags that gate it.
+5. When the request names an existing canvas: `<run folder>/source-canvas.json`, its index, whose notes describe
+   what each artboard shows and why.
+6. When a platform convention is in doubt: the page in `~/.claude/skills/mobile-design/references/platform-sources.md`,
+   cited in `## Sources`.
 
 Do not change any file outside the run folder. No build, no phone.
 

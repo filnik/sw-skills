@@ -15,6 +15,7 @@ are forwarded to the designer as written. The run folder is at the end of this p
 5. When `canvas.json` lists a design system: its rules or linter on this machine, if any (look for a plugin named
    after it under `~/.claude/plugins`, for example a `commands/*check*.md` or `topics/*.md`). Its rules win over
    `critique.md`.
+6. For a platform-fit judgement in doubt: the page in `references/platform-sources.md`, cited in the evidence.
 
 Read only; write nothing but `<run folder>/review.md`. You cannot render the artboards: do not try.
 
