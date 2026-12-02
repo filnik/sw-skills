@@ -1,9 +1,9 @@
 #!/bin/bash
 # Runs a sub-task on Codex (codex exec) and prints only its final message; the rest goes to the log.
-# Usage: sub-codex.sh [--full] [--search] [--fast] [--important] [--needs-codex] [--cd DIR] [--model M] [--effort E] [--name N] (--file PROMPT.md ["parameters"] | "prompt")
+# Usage: sub-codex.sh [--full] [--search] [--fast] [--important] [--needs-codex] [--force-folder] [--cd DIR] [--model M] [--effort E] [--name N] (--file PROMPT.md ["parameters"] | "prompt")
 
 dir=$PWD; sandbox=workspace-write; model=gpt-6.2-sol; effort=xhigh; name=task; file=""; fast=auto; extra=()
-important=no; model_set=no; needs_codex=no
+important=no; model_set=no; needs_codex=no; force_folder=no
 here=$(dirname "$0")
 while [ $# -gt 0 ]; do
   case "$1" in --cd|--model|--effort|--name|--file) [ $# -ge 2 ] || { echo "missing the value of $1" >&2; exit 2; } ;; esac
@@ -13,6 +13,7 @@ while [ $# -gt 0 ]; do
     --fast)   fast=yes; shift ;;
     --important) important=yes; shift ;;
     --needs-codex) needs_codex=yes; shift ;;
+    --force-folder) force_folder=yes; shift ;;
     --cd)    dir=$2; shift 2 ;;
     --model)  model=$2; model_set=yes; shift 2 ;;
     --effort) effort=$2; shift 2 ;;
@@ -26,8 +27,13 @@ done
 task="$*"
 
 # Codex only in the folders the sub_codex config allows (every folder without one); elsewhere Claude does the task.
-# Any failure of the check refuses the folder.
-python3 "$here/quota-route.py" --folder "$dir" || exit 4
+# Any failure of the check refuses the folder. --force-folder, only on the user's explicit request to force Codex
+# there, skips the allow-list (the folder must still exist).
+if [ "$force_folder" = yes ]; then
+  [ -d "$dir" ] || { echo "sub-codex: $dir is not a folder." >&2; exit 4; }
+else
+  python3 "$here/quota-route.py" --folder "$dir" || exit 4
+fi
 real=$(cd "$dir" 2>/dev/null && pwd -P) || exit 4
 lang=$(python3 "$here/quota-route.py" --language 2>/dev/null); lang=${lang:-English}
 

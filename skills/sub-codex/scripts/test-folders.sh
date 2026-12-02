@@ -19,6 +19,10 @@ bash "$here/sub-codex.sh" --cd "$tmp/home/work-fake-prefix" 2>/dev/null; check "
 bash "$here/sub-codex.sh" --cd "$tmp/home/missing" 2>/dev/null; check "missing folder: refused" $? 4
 bash "$here/sub-codex.sh" --cd "$tmp/home/work" 2>/dev/null; check "folder root: allowed" $? 2
 bash "$here/sub-codex.sh" --cd "$tmp/home/work/app" 2>/dev/null; check "subfolder: allowed" $? 2
+bash "$here/sub-codex.sh" --force-folder --cd "$tmp/personal" 2>/dev/null; check "outside but forced: allowed" $? 2
+bash "$here/sub-codex.sh" --force-folder --cd "$tmp/home/missing" 2>/dev/null; check "forced on a missing folder: refused" $? 4
+check "refusal says how to force" \
+  "$(bash "$here/sub-codex.sh" --cd "$tmp/personal" 2>&1 >/dev/null | grep -c -- '--force-folder')" 1
 
 out=$(SUB_CODEX_ROUTE="claude reserve" bash "$here/sub-codex.sh" --cd "$tmp/home/work" --name test-handoff "try" 2>/dev/null)
 check "Codex in reserve: exit 5" $? 5
@@ -32,6 +36,7 @@ check "reserve without a prompt: exit 2" $? 2
 
 hook() { printf '{"cwd": "%s"}' "$1" | python3 "$here/quota-route.py" | grep -c "$2"; }
 check "hook outside the folders: Claude" "$(hook "$tmp/personal" '^quota route: claude (not a Work folder')" 1
+check "hook outside the folders: says how to force" "$(hook "$tmp/personal" 'force-folder')" 1
 check "hook inside the folders: normal routing" "$(hook "$tmp/home/work/app" 'not a Work folder')" 0
 check "language from the config" "$(python3 "$here/quota-route.py" --language)" Testish
 export HOME="$tmp/bare"

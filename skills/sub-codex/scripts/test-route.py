@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 # Checks quota-route.py's route: Codex up to 70%, then fast or slow; from 80% and over budget to Claude only if
 # Claude has margin (week at most 60%, 5 hours under 50%); Codex used up always to Claude. Then the ladder, the
-# parallel runs and the route line's wording from the sub_codex config.
+# parallel runs and the route line's wording from the sub_codex config, and the fast tier free until the promo ends.
 import importlib.util, json, os, subprocess, sys, tempfile, time
+from datetime import datetime
 
 spec = importlib.util.spec_from_file_location("qr", os.path.join(os.path.dirname(__file__), "quota-route.py"))
 qr = importlib.util.module_from_spec(spec)
@@ -23,6 +24,25 @@ for name, codex_used, codex_spare, claude, expected in [
     got, _ = qr.route({"used": float(codex_used), "reset": now + 86400}, claude, now)
     print(f"{'ok  ' if got == expected else 'FAIL'} {name}")
     fail |= got != expected
+
+# OpenAI's promo: through 31/12/2026 the fast tier also over budget, but only below 80%; then the budget decides again.
+qr.spare = lambda w, now: -20
+for name, used, when, expected in [
+    ("Codex 75% over budget on 31/12/2026: fast", 75.0, datetime(2026, 12, 31, 18).timestamp(), "fast"),
+    ("Codex 90% over budget on 31/12/2026: default", 90.0, datetime(2026, 12, 31, 18).timestamp(), "default"),
+    ("Codex 75% over budget on 1/1/2027: default", 75.0, datetime(2027, 1, 1, 9).timestamp(), "default"),
+]:
+    got = qr.tier({"used": used, "reset": when + 86400}, when)
+    print(f"{'ok  ' if got == expected else 'FAIL'} {name}")
+    fail |= got != expected
+
+# The route line agrees with the tier: over budget during the promo it says fast, not the slower tier.
+when = datetime(2026, 12, 20, 12).timestamp()
+for name, used, expected in [("promo, 75% over budget: fast tier", 75.0, "fast tier over budget"),
+                             ("promo, 85% over budget: slower tier", 85.0, "slower tier")]:
+    got = qr.route({"used": used, "reset": when + 86400}, None, when)[1]
+    print(f"{'ok  ' if got.startswith(expected) else 'FAIL'} route {name}" + ("" if got.startswith(expected) else f": {got}"))
+    fail |= not got.startswith(expected)
 
 # Claude agents' ladder: never Sonnet or Opus below high, never Fable below medium.
 floors = {"sonnet": "high", "opus": "high", "fable": "medium"}

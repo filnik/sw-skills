@@ -30,7 +30,14 @@ Codex may work and what only it has belong to the user's Codex account, not to a
 ## Only in the allowed folders
 
 Codex's working directory (`--cd`, or the current directory) must be inside one of `folders`. In any other folder do
-every task with Claude, also an explicit "have Codex do it": say that Codex is kept to those folders.
+every task with Claude, also an explicit "have Codex do it": say that Codex is kept to those folders, and that the
+user can force it.
+
+Only when the user explicitly asks to force Codex in that folder ("forzalo", "force Codex here", "fallo fare a Codex
+lo stesso" after the refusal), pass `--force-folder`: the run then works in that folder as in an allowed one. It is
+the user's call for that task only. Never pass it on your own, and never work around the check another way (an
+allowed `--cd` with paths pointing elsewhere). The skills built on sub-codex pass the flag through to their
+`sub-codex.sh` call.
 
 ## Which quota
 
@@ -52,7 +59,8 @@ as much as we can to Claude".
   is in reserve; once it is used up, everything goes to Claude. The user's "have Codex do it" while Codex is in
   reserve means "delegate": it goes to sub-claude unless they insist on Codex.
 - `claude` outside the allowed folders: there is only Claude. Do every task with Claude, also what the user asks to
-  hand to Codex, and say why.
+  hand to Codex, and say why. An explicit request to force Codex there is the exception (`--force-folder`, §Only in
+  the allowed folders).
 - Decide once per task: a task started on one side finishes there.
 - Claude agents' model and effort: the quota line ends with the pick for each class, from Claude's quota (ample,
   normal, tight). Pass both `model` and `effort` in the Agent call. `hard`: critical fixes, subtle diagnoses,
@@ -125,6 +133,8 @@ Options:
 
 - `--cd DIR`: the repo or worktree the task works in (default: the current directory). Must be inside one of the
   config's `folders`, or the script exits 4.
+- `--force-folder`: skip the `folders` check (the folder must still exist). Only on the user's explicit request to
+  force Codex outside the allowed folders.
 - `--full`: no Codex sandbox. Needed for Gradle and xcodebuild (they write `~/.gradle`, `~/.konan` and
   DerivedData), for the phones (adb, usbmuxd) and for files outside `--cd`. Without it Codex runs workspace-write:
   it writes only in `--cd` and the temp dirs, with network.
@@ -134,7 +144,16 @@ Options:
   `FAST_ALWAYS` (70%, in `quota-route.py`). Above that it stays fast while, at this week's pace, Codex reaches its
   reset going over by at most `FAST_SLACK` (about an hour of work), and uses the default tier otherwise or when the
   usage cannot be read. It is decided again at every run, so a fast tier that spends too much switches itself off.
+  Until 31/12/2026 (`FAST_FREE_UNTIL`, OpenAI's promo of a fast tier at no extra cost) it stays fast also over
+  budget, but only below `CODEX_RESERVE` (80%): on this account the logs do not show the fast tier cheaper.
   Callers pass nothing for it. `--fast` forces the fast tier: only when the user asks for speed.
+- Fast tier cost watch: once a day the quota hook starts `scripts/fast-cost-watch.py` in the background. It notifies
+  the user (`ds-notify`, or a macOS notification without it; once per finding, kept only when the notification went
+  out) when the model catalog stops saying that the most used model's fast tier uses more quota, or when a week costs
+  at most 60% of the last week on the same model and tier (10 points each at least, that pair half of the tokens).
+  It reads the compressed (`.jsonl.zst`, Python 3.14+) and archived sessions too, and Codex's weekly window wherever
+  it sits. It stays silent between `FAST_FREE_FROM` and `FAST_FREE_UNTIL`, the known reason: a new known reason goes
+  there. Log and state in `~/.cache/codex-fast-watch/`; `--dry` prints the measurements without notifying.
 - `--needs-codex`: the run uses a connector only Codex has (`codex_only`) or the user insists on Codex: it stays on
   Codex while Codex is in reserve.
 - `--important`: an implementation, code review or merge-conflict run. On `gpt-6.2-astra` while Astra is on (§Astra),

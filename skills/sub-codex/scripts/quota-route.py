@@ -13,7 +13,7 @@
 # In the first quarter of the window the projection grows with the hours elapsed: the early pace is unreliable.
 # Weights from the author's transcripts (70% Mon-Fri 9-18:30, 19% evening, 11% weekend): weekday 1,
 # evening and weekend 0.25, 3:00-9:00 zero.
-import glob, json, os, sys, time
+import glob, json, os, subprocess, sys, time
 from datetime import datetime
 from pathlib import Path
 
@@ -21,6 +21,12 @@ WEEK = 7 * 86400
 CODEX_MAX = 100       # Codex weekly usage from which it counts as used up
 FAST_ALWAYS = 70      # Codex weekly usage up to which sub-codex always runs on the fast tier
 FAST_SLACK = 1.5      # points the fast tier may overshoot at the reset (~one hour of work): Claude covers the rest
+# OpenAI's promo: the fast tier at no extra cost through 31/12/2026. Over budget it keeps the fast tier only below
+# CODEX_RESERVE: on this account the logs do not show it cheaper (the week to 2/12, ~70% fast, cost 96% of the week
+# before per weighted token) and the catalog still says "increased usage". fast-cost-watch.py stays silent in this
+# period: its reason is known.
+FAST_FREE_FROM = datetime(2026, 11, 25, 11, 52).timestamp()
+FAST_FREE_UNTIL = datetime(2027, 1, 1).timestamp()
 ASTRA_DAYS = 3        # days before the reset from which sub-codex's --important runs may go to Astra
 ASTRA_PER_DAY = 10    # minimum spare per day left until the reset: 30 points at three days, 10 at one
 CODEX_RESERVE = 80    # Codex weekly usage from which, over budget, the work goes to Claude if Claude has margin
@@ -78,7 +84,8 @@ def check_folder(path):
     if codex_allowed(path, cfg):
         return 0
     print(f"sub-codex: Codex works only in the {cfg['label']} folders ({', '.join(cfg['folders'])});"
-          f" {os.path.realpath(path)} is not one. Do the task with Claude.", file=sys.stderr)
+          f" {os.path.realpath(path)} is not one. Do the task with Claude, unless the user explicitly asks to force"
+          " Codex here: then run again with --force-folder.", file=sys.stderr)
     return 4
 
 
@@ -165,6 +172,12 @@ def fast_tier(w, now):
     return w["used"] <= FAST_ALWAYS or spare(w, now) >= -FAST_SLACK
 
 
+def tier(w, now):
+    # fast within budget; during the promo also over budget, but only below CODEX_RESERVE, in case it is not free
+    promo = now < FAST_FREE_UNTIL and w["used"] < CODEX_RESERVE
+    return "fast" if promo or fast_tier(w, now) else "default"
+
+
 def astra(w, now):
     # decided at every run: every Astra run lowers the spare, and below the threshold runs go back to Sol
     days = (w["reset"] - now) / 86400
@@ -213,6 +226,8 @@ def route(codex, claude, now):
         return "codex", "Codex under 70% of its week, fast tier"
     if fast_tier(codex, now):
         return "codex", "fast tier, within budget"
+    if tier(codex, now) == "fast":
+        return "codex", "fast tier over budget, OpenAI's promo until 31/12"
     if codex["used"] >= CODEX_RESERVE and claude_margin(claude):
         return "claude", "Codex kept for its connectors, Claude has margin"
     return "codex", "slower tier, over budget"
@@ -229,7 +244,8 @@ def route_line(cwd, codex, claude, now, cfg):
     """The hook's line for a prompt in cwd."""
     if not codex_allowed(cwd, cfg):
         return (f"quota route: claude (not a {cfg['label']} folder: sub-codex and {cfg['skills']} run only there)."
-                f" Do every task with Claude, also when the user asks for Codex. {ladder_line(claude, now)}")
+                f" Do every task with Claude, also when the user asks for Codex; only an explicit request to force"
+                f" Codex here runs it, with sub-codex.sh --force-folder. {ladder_line(claude, now)}")
     side, why = route(codex, claude, now)
     only = and_list(cfg["codex_only"])
     if side == "claude":
@@ -263,7 +279,7 @@ def main():
     codex = read_codex(now)
     if sys.argv[1:] == ["--codex-tier"]:
         if codex:
-            print(f"{codex['used']:g} {'fast' if fast_tier(codex, now) else 'default'}"
+            print(f"{codex['used']:g} {tier(codex, now)}"
                   f" {'astra' if astra(codex, now) else 'sol'}")
         return
     if sys.argv[1:] == ["--sub-route"]:
@@ -279,6 +295,29 @@ def main():
     except Exception:
         cwd = os.getcwd()
     print(route_line(cwd, codex, read_claude(now), now, settings()))
+    watch_fast_cost()
+
+
+def watch_fast_cost():
+    # once a day, in the background: fast-cost-watch.py tells the user when the fast tier gets cheaper for no known
+    # reason. From the hook and not from launchd, which macOS keeps out of ~/Documents where this repo may live.
+    # The day is claimed by creating its file: both accounts' hooks run it, and only the first prompt of the day wins.
+    folder = Path.home() / ".cache" / "codex-fast-watch"
+    today = f"day-{datetime.now():%Y-%m-%d}"
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        os.close(os.open(folder / today, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+    except OSError:  # already claimed today, or no cache folder
+        return
+    for old in [*folder.glob("day-*"), folder / "day"]:
+        if old.name != today:
+            try:
+                old.unlink()
+            except OSError:
+                pass
+    with open(folder / "log", "a") as log:
+        subprocess.Popen([sys.executable, "-B", str(Path(__file__).with_name("fast-cost-watch.py"))],
+                         stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
 
 
 if __name__ == "__main__":

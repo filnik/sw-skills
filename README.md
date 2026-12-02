@@ -276,7 +276,8 @@ connector is named, and Codex runs and `sub-claude` answer in English.
 ```
 
 - `folders`: Codex works only inside these; elsewhere `sub-codex.sh` exits 4 and the quota line sends every task to
-  Claude. Use it when Codex is paid for one kind of work only (a client's, an employer's).
+  Claude. Use it when Codex is paid for one kind of work only (a client's, an employer's). When you explicitly ask to
+  force Codex in another folder, Claude passes `--force-folder` and that one run goes through.
 - `label`: how the quota line names those folders ("not a work folder").
 - `codex_only`: the connectors only your Codex has. While Codex is kept in reserve, only runs that need them
   (`--needs-codex`) still go to Codex.
@@ -368,7 +369,7 @@ spare: set your own.
 ### Tests
 
 ```bash
-python3 skills/sub-codex/scripts/test-route.py && python3 skills/sub-codex/scripts/test-astra.py && bash skills/sub-codex/scripts/test-folders.sh
+python3 skills/sub-codex/scripts/test-route.py && python3 skills/sub-codex/scripts/test-astra.py && bash skills/sub-codex/scripts/test-folders.sh && python3 skills/sub-codex/scripts/test-fast-watch.py
 ```
 
 ## What pr-review and tested need outside the repo
@@ -513,7 +514,7 @@ tests/                                     one test file per script
 ```bash
 claude plugin validate .
 for t in tests/test_*.py; do python3 "$t" || echo "FAILED $t"; done; bash tests/test_merge.sh
-python3 skills/sub-codex/scripts/test-route.py && python3 skills/sub-codex/scripts/test-astra.py && bash skills/sub-codex/scripts/test-folders.sh
+python3 skills/sub-codex/scripts/test-route.py && python3 skills/sub-codex/scripts/test-astra.py && bash skills/sub-codex/scripts/test-folders.sh && python3 skills/sub-codex/scripts/test-fast-watch.py
 claude plugin marketplace add ./      # try it locally without going through GitHub
 ```
 
