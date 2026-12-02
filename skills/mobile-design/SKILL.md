@@ -13,6 +13,10 @@ the agent's few lines and the review's findings, never the artboards.
 
 ## 1. Frame (Claude)
 
+First print this skill's section of the project's playbook with
+`python3 "${CLAUDE_SKILL_DIR}/../../shared/project_config.py" section mobile-design`: where it and this skill both
+speak, the section wins, and its design rules go into `request.md` with the decisions.
+
 Settle these from the request and the conversation; ask in chat only what changes what gets drawn, with your
 recommendation first:
 
@@ -34,7 +38,8 @@ recommendation first:
 ## 2. Brief
 
 With existing screens or product rules to read, Codex writes it. Write `<run>/request.md`: the request in the
-user's words, the five lines above, anything already decided in the conversation. Then one Bash call alone,
+user's words, the five lines above, anything already decided in the conversation, the playbook section's design
+rules. Then one Bash call alone,
 `run_in_background: true`:
 
 `bash ~/.claude/skills/sub-codex/scripts/sub-codex.sh --cd <repo> --effort high --name md-<slug>-brief --file ~/.claude/skills/mobile-design/codex/brief.md "Run folder: <run>"`

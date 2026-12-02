@@ -26,7 +26,8 @@ Write `<run folder>/brief.md`, at most 120 lines, in English, these sections in 
 
 - `# <title>`
 - `## Goal`: who uses it, where (context of use), what job the screen does for them, in at most 4 lines.
-- `## Decisions`: the request's decisions, copied.
+- `## Decisions`: the request's decisions and design rules, copied; a rule that names values to read from the code
+  (a token scale) gets them listed here with their names.
 - `## Screens`: in flow order. Per screen: purpose; content blocks in priority order, with the real copy from the
   strings (quoted) or proposed copy marked `NEW`; the primary action; the secondary actions; how the user arrives
   and leaves.

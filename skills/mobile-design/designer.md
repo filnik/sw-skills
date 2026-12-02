@@ -39,6 +39,7 @@ names no file), `$K/references/mobile-craft.md` and `$K/references/states.md`.
   differ on the axes `mobile-craft.md` names, not on colors or spacing alone. No states.
 - `complete`: every screen, state and edge case the brief lists, nothing it does not. Real copy from the brief
   verbatim; copy marked `NEW` follows the design system's copy rules; placeholders stay visible as placeholders.
+- The design rules in the brief's `## Decisions` (allowed sizes, for one) win over the design system's own values.
 - A list of review findings: apply each; say which you did not apply and why.
 - The user's words: change only what they name.
 

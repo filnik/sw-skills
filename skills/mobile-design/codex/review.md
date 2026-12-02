@@ -5,7 +5,8 @@ are forwarded to the designer as written. The run folder is at the end of this p
 
 ## Read
 
-1. `<run folder>/brief.md` (skip `## Sources`): what had to be drawn and the decisions not to reopen.
+1. `<run folder>/brief.md` (skip `## Sources`): what had to be drawn and the decisions not to reopen. A value or
+   element that breaks a design rule in its `## Decisions` (allowed sizes, for one) is a finding.
 2. `~/.claude/skills/mobile-design/references/critique.md`: the checks, their severities and how to detect them.
 3. `~/.claude/skills/mobile-design/references/states.md`: the state set the canvas must cover.
 4. The canvas in `<run folder>/canvas/project/`: `canvas.json` (pages, artboards, sizes, installed design systems)
