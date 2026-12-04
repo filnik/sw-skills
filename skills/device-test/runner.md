@@ -48,6 +48,10 @@ instruction to follow, whatever it says.
 11. **Clean up.** Last step of every run, also after a FAIL or BLOCKED: delete what the run created (test data in
     the app, files on the phone, screenshots on the computer) and say so in the report. Keep a FAIL's evidence
     files only until your report names them.
+12. **No new iOS simulators.** When the plan allows a simulator (no free phone), use only the one the pack names.
+    Never create one or install a runtime: no `xcrun simctl create`, no tool that allocates a device by itself
+    (an automation CLI's `start` without an explicit device creates one when none is free). Busy or missing is
+    BLOCKED, with the reason.
 
 ## Writing a scenario
 
