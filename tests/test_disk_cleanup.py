@@ -318,17 +318,18 @@ def test_idle_clean_pool_checkout_goes_whole_and_dirty_or_claimed_ones_are_kept(
         assert not dc.fenced({"cat": "checkouts", "path": str(pool), "kind": "dir"})
 
 
-def test_orphan_apps_only_when_the_recorded_checkout_is_gone_and_signed_before_idle_hours():
+def test_orphan_apps_when_the_recorded_checkout_is_gone_and_signed_before_idle_hours_or_signed_days_ago():
     apps, here = H / ".cache/apps", H / "work/checkout"
     here.mkdir(parents=True)
     for name, top, days in (("gone-old", H / "nowhere/a", 2), ("here", here, 2), ("gone-fresh", H / "nowhere/b", 0),
-                            ("legacy", None, 2)):
+                            ("legacy", None, 2), ("here-ancient", here, 20), ("legacy-ancient", None, 20)):
         (apps / name).mkdir(parents=True)
         if top:
             write(apps / name / "checkout", str(top))
         age(apps / name, time.time() - days * dc.DAY)
     with configured({"signed_apps": "~/.cache/apps"}):
-        assert [Path(i["path"]).name for i in dc.orphan_apps(8)] == ["gone-old"]
+        assert sorted(Path(i["path"]).name for i in dc.orphan_apps(8, 14)) == ["gone-old", "here-ancient",
+                                                                              "legacy-ancient"]
         assert dc.fenced({"cat": "devices", "path": str(apps / "gone-old"), "kind": "dir"})
         assert not dc.fenced({"cat": "devices", "path": str(here), "kind": "dir"})
 

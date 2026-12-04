@@ -153,8 +153,8 @@ For a scheduler (launchd, cron), with no plan and nobody to ask. It deletes only
   work at dawn), or for `--dirty-checkout-days` with uncommitted changes, that no running process holds and no live
   claim reserves;
 - DerivedData whose checkout just lost its build, or that is orphaned or unused for `--derived-days`;
-- copies of a phone's DB but the newest, and signed app copies whose recorded checkout is gone and that were not
-  signed in the last `--idle-hours` (a copy that records no checkout is left to scan);
+- copies of a phone's DB but the newest; signed app copies signed `--days` ago (14), or whose recorded checkout is
+  gone and that were not signed in the last `--idle-hours` (a younger copy that records no checkout is left to scan);
 - Kap's temp recordings, as in recordings.
 
 Each item gets the same re-check as clean. When the processes cannot be read it touches no checkout. It prints what

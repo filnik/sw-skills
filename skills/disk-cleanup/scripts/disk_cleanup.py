@@ -847,13 +847,17 @@ def signed_app_items(doomed, days, pool_dirs):
         yield dir_item("devices", d, "signed app copy · " + why)
 
 
-def orphan_apps(idle_hours):
-    """Signed copies whose recorded checkout is gone, none signed in the last idle_hours. A copy that records no
-    checkout is only named like one: those are left to scan, where someone looks."""
+def orphan_apps(idle_hours, days):
+    """Signed copies whose recorded checkout is gone, none signed in the last idle_hours, and any copy signed `days`
+    ago: the next build signs a new one. A copy named like a checkout but younger is left to scan."""
     root = signed_apps_root()
     for d in subdirs(root) if root else []:
-        top = app_checkout(d)
-        if top and not top.is_dir() and idle_days(mtime(d)) * 24 >= idle_hours and plain(d) and not kept(d):
+        if not plain(d) or kept(d):
+            continue
+        top, idle = app_checkout(d), idle_days(mtime(d))
+        if idle >= days:
+            yield dir_item("devices", d, f"signed app copy · signed {idle:.0f} days ago")
+        elif top and not top.is_dir() and idle * 24 >= idle_hours:
             yield dir_item("devices", d, "signed app copy · its checkout is gone")
 
 
@@ -1376,7 +1380,8 @@ def nightly(args):
     if db_copy_dirs():
         groups.append((list(db_copies()), "phone DB copies"))
     if signed_apps_root():
-        groups.append((list(orphan_apps(args.idle_hours)), "signed app copies of vanished checkouts"))
+        groups.append((list(orphan_apps(args.idle_hours, args.days)),
+                       f"signed app copies of vanished checkouts or signed {args.days} days ago"))
     groups.append(([{"cat": "recordings", "path": str(p), "kind": kind, "mtime": mtime(p), "reason": why}
                     for p, kind, _, why in kap_temp(args.kap_days, args.kap_exported_days) if plain(p) and not kept(p)],
                    "Kap temp recordings"))
@@ -1438,6 +1443,7 @@ def main():
     n = sub.add_parser("nightly", help="unattended: regenerable build output and Kap's old temp recordings")
     n.add_argument("--idle-hours", type=at_least_one, default=8,
                    help="hours a clean pool checkout must be untouched before its build output goes")
+    n.add_argument("--days", type=at_least_one, default=14, help="days after which a signed app copy goes, as in scan")
     n.add_argument("--dirty-checkout-days", type=at_least_one, default=7, help="as in scan")
     n.add_argument("--derived-days", type=at_least_one, default=7, help="as in scan")
     kap_args(n)
