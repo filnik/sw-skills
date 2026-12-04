@@ -89,6 +89,9 @@ def test_idle_checkout():
     assert isinstance(item, dict) and item["paths"] == [str(r / "node_modules")], item
     assert dc.checkout_item(r, 14, str(r)) is None, "the session's own folder is never proposed"
 
+    write(r / "node_modules/new/x.js")  # ignored files written today, a new folder too: no sign of work
+    assert isinstance(dc.checkout_item(r, 14, "/"), dict), "ignored files do not make a checkout active"
+
     os.utime(r / "lib/a.js")  # a source changed today, deep enough that no top-level entry shows it
     assert dc.checkout_item(r, 14, "/") == "active"
 
@@ -283,6 +286,8 @@ def test_pool_build_output_goes_when_clean_and_untouched_today_or_dirty_and_unto
         assert {Path(i["path"]).name: i["dirty_ok"] for i in items} == {"slot-old": False, "slot-stale": True}, items
         dc.processes = lambda: ""
         item = next(i for i in items if i["path"] == str(old))
+        assert dc.recheck(item) is None, dc.recheck(item)
+        write(old / "node_modules/.idea-like/workspace.xml")  # an IDE closing writes ignored files after the scan
         assert dc.recheck(item) is None, dc.recheck(item)
         write(old / "notes.txt")
         age(old)

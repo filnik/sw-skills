@@ -281,6 +281,15 @@ def touched_since(path, ts, skip=()):
     return r.stdout.strip() or None
 
 
+def worked_since(repo, ts):
+    """The first file of a checkout that git does not ignore (tracked or untracked) modified after ts, or None:
+    build output, IDE settings and other ignored files are no sign that someone worked there."""
+    out = git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+    if out is None:
+        return "(git ls-files failed)"  # cannot tell: treat as touched
+    return next((str(Path(repo) / rel) for rel in out.split("\0") if rel and mtime(Path(repo) / rel) > ts), None)
+
+
 def disk():
     u = shutil.disk_usage(str(HOME))
     return u.total, u.free
@@ -663,14 +672,15 @@ def pool_items(states, in_use, days, cwd):
 
 
 def pool_builds(states, doomed, cwd, since, since_dirty, clean_label, dirty_label, busy=()):
-    """Build output of pool checkouts nobody touched after `since` (`since_dirty` for those with uncommitted
-    changes), builds included, and not in `busy`. Only regenerable output goes, never a source file, so a checkout
-    with uncommitted changes qualifies too: it just has to be idle for longer."""
+    """Build output of pool checkouts nobody worked in after `since` (`since_dirty` for those with uncommitted
+    changes; ignored files such as builds and IDE settings do not count) and not in `busy`. Only regenerable output
+    goes, never a source file, so a checkout with uncommitted changes qualifies too: it just has to be idle for
+    longer."""
     quiet = [(d, s["dirty"], limit) for d, s in states.items()
              if s and s["status_ok"] and str(d) not in doomed and not inside(cwd, [d]) and str(d) not in busy
              and not kept(d) for limit in [since_dirty if s["dirty"] else since] if s["last"] < limit]
     with ThreadPoolExecutor(8) as pool:
-        checks = list(pool.map(lambda q: (touched_since(q[0], q[2]), [o for o in build_outputs(q[0])
+        checks = list(pool.map(lambda q: (worked_since(q[0], q[2]), [o for o in build_outputs(q[0])
                                                                       if Path(o).name in pool_build_dirs(q[0])]),
                                quiet))
     items = []
@@ -704,12 +714,14 @@ def find_checkouts(roots, depth=4):
 
 
 def repo_last(repo):
-    """When someone last worked here: index, HEAD, the reflog's own time, the top-level entries (.git left out)."""
+    """When someone last worked here: index, HEAD, the reflog's own time, the top-level files git does not ignore.
+    Folders are left out: their time changes when an ignored entry (a build, an IDE folder) appears inside."""
     gitdir = git(repo, "rev-parse", "--absolute-git-dir")
     if gitdir is None:
         return time.time()  # cannot tell: treat as in use
     reflog = re.search(r"\{(\d+)\}", git(repo, "reflog", "-1", "--date=unix", "--format=%gd") or "")
-    top = [mtime(e.path) for e in entries(repo) if e.name not in (".git", ".DS_Store")]
+    ignored = set((git(repo, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory") or "").splitlines())
+    top = [mtime(e.path) for e in entries(repo) if e.is_file(follow_symlinks=False) and e.name not in ignored]
     return max(mtime(Path(gitdir) / "index"), mtime(Path(gitdir) / "HEAD"),
                float(reflog.group(1) if reflog else 0), *top)
 
@@ -740,7 +752,7 @@ def checkout_item(repo, days, cwd):
         return None
     cutoff = time.time() - days * DAY
     last = repo_last(repo)
-    if last >= cutoff or touched_since(repo, cutoff, skip=outs):
+    if last >= cutoff or worked_since(repo, cutoff):
         return "active"
     return {"cat": "checkout-build", "path": str(repo), "kind": "dirs", "paths": outs, "since": cutoff, "auto": True,
             "measure": outs, "reason": f"{', '.join(os.path.relpath(q, repo) for q in outs)} · untouched for "
@@ -1211,7 +1223,7 @@ def recheck(item):
                 return "the checkout has uncommitted changes now"
         if repo_last(p) >= item["since"]:
             return "the checkout was used after the scan"
-        t = touched_since(p, item["since"], skip=() if pool else item["paths"])
+        t = worked_since(p, item["since"])
         if t:
             return f"touched recently ({short(t)})"
         return busy_now(p) or (None if deletable_outputs(item) else "nothing left to delete")
