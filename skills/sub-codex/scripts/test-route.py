@@ -67,7 +67,7 @@ for name, claude_spare, claude, expected in [
     fail |= got != expected
 # How many agents in parallel: Claude 3/2/1 per band; Codex 3 under 70%, 2 above it within budget, 1 over budget.
 for name, got, expected in [
-    ("Claude ample: 3 in parallel", qr.CLAUDE_PARALLEL["ample"], 3),
+    ("Claude ample: 10 in parallel", qr.CLAUDE_PARALLEL["ample"], 10),
     ("Claude normal: 2 in parallel", qr.CLAUDE_PARALLEL["normal"], 2),
     ("Claude tight: 1 at a time", qr.CLAUDE_PARALLEL["tight"], 1),
 ]:

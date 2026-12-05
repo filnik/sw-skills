@@ -78,7 +78,7 @@ many tokens you have, without waste, and balancing model and effort to the task"
   is large enough to be worth an agent, and each can be checked on its own. Otherwise use one agent. Every agent
   pays its own start-up (rules, files: 20-40k tokens), and the merge falls on the caller.
 - **How many at most:** from the quota line.
-  - Claude agents: 3 when the quota is ample, 2 when normal, 1 when tight (`CLAUDE_PARALLEL`).
+  - Claude agents: 10 when the quota is ample, 2 when normal, 1 when tight (`CLAUDE_PARALLEL`).
   - Codex runs: 3 below 70% of its week, 2 above it but within budget, 1 when over budget (`codex_parallel`).
 - **Model and effort per part, not per task.** The gathering parts go on `gathering` (Sonnet high, or Luna on
   Codex), the reasoning on `judgement`, the hard part on `hard`. Splitting by class keeps the mechanical parts off

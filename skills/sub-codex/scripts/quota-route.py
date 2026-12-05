@@ -42,8 +42,9 @@ LADDER = {
 }
 
 
-# Claude agents in parallel at most, per quota band (the user, 25/11: "balanced on how many tokens you have").
-CLAUDE_PARALLEL = {"ample": 3, "normal": 2, "tight": 1}
+# Claude agents in parallel at most, per quota band (the user, 25/11: "balanced on how many tokens you have"; 5/12:
+# up to 10 when the quota is ample).
+CLAUDE_PARALLEL = {"ample": 10, "normal": 2, "tight": 1}
 
 # The sub_codex block of the user-global config: where Codex may work (every folder when empty), how the route line
 # names those folders, what only Codex has, the skills built on sub-codex, and the language of the final messages.
