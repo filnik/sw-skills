@@ -1,6 +1,6 @@
 ---
 name: sub-codex
-description: Hands a well-scoped sub-task to Codex (codex exec, gpt-6.2-sol at xhigh by default) and brings back only its final summary, so the work is paid from the Codex quota and its logs stay out of Claude's context. Use for "/sub-codex", "have Codex do it", "delegate to Codex", "run it on Codex", "fallo fare a codex", "delega a codex", "lancia su codex", and on your own for medium tasks with a clear goal and a way to check the result (well-specified app code, mechanical refactors, tests, data queries and evidence gathering). Only in the folders the user lets Codex work in (config `sub_codex.folders`; every folder without it). Not for design decisions, unclear requirements, implementing CI workflows, shell/build scripts or tooling, subtle diagnoses or critical fixes (unless the quota line says Astra is on), or work that needs the user's input midway.
+description: Hands a well-scoped sub-task to Codex (codex exec, gpt-6.2-sol at xhigh by default) and brings back only its final summary, so the work is paid from the Codex quota and its logs stay out of Claude's context. Use for "/sub-codex", "have Codex do it", "delegate to Codex", "run it on Codex", "fallo fare a codex", "delega a codex", "lancia su codex", and on your own for medium tasks with a clear goal and a way to check the result (well-specified app code, mechanical refactors, tests, data queries and evidence gathering). Only in the folders the user lets Codex work in (config `sub_codex.folders`; every folder without it). Not for design decisions, unclear requirements, implementing CI workflows, shell/build scripts or tooling, subtle diagnoses or critical fixes (unless the quota line sends them to Codex), or work that needs the user's input midway.
 ---
 
 # sub-codex
@@ -63,10 +63,13 @@ as much as we can to Claude".
   the allowed folders).
 - Decide once per task: a task started on one side finishes there.
 - Claude agents' model and effort: the quota line ends with the pick for each class, from Claude's quota (ample,
-  normal, tight). Pass both `model` and `effort` in the Agent call. `hard`: critical fixes, subtle diagnoses,
-  complex implementations (`--important` runs). `judgement`: diagnoses, plans, reviews, medium implementations
-  (default `xhigh` runs). `gathering`: reading, data, re-runs, mechanical edits (`--effort high`). The user (25/11):
-  "I would not go below high for Sonnet and Opus, nor below medium for Fable"; the table is `LADDER` in `quota-route.py`.
+  normal, tight). Pass both `model` and `effort` in the Agent call. `hard`: plans, bugfixes (the cause and the fix),
+  critical fixes, subtle diagnoses, complex implementations (`--important` runs); on Fable xhigh while Claude's week
+  is under 70% (`FABLE_UNTIL`), then Opus xhigh. The user (5/12): "one (or more) Fable agents for planning, bugfixes
+  or complex work, and as long as Claude's quota is under 70% you use them"; "Fable xhigh, then Opus xhigh". `judgement`: reviews, medium
+  implementations, other analyses (default `xhigh` runs). `gathering`: reading, data, re-runs, mechanical edits
+  (`--effort high`). The user (25/11): "I would not go below high for Sonnet and Opus, nor below medium for Fable";
+  the table is `LADDER` in `quota-route.py`.
 
 ## One agent or several
 
@@ -92,20 +95,23 @@ Not for implementing CI workflows, shell/build scripts or tooling, subtle diagno
 state machines, Compose/CMP internals, caches and races), or critical fixes (release-blocking or user data).
 These stay with Claude, or go to the `sub-claude` agent (class `hard`, model and effort from the quota line) with a
 narrow question when they need a lot of reading. Codex keeps well-specified app code, mechanical refactors, tests, data queries and evidence,
-and, while Astra is on, also complex implementations, subtle diagnoses and critical fixes (below).
+and, when the quota line says so (Astra on and Claude at 70% or more), also complex implementations, subtle
+diagnoses and critical fixes (below).
 
 ## Astra
 
-In the last 3 days before Codex's weekly reset, while the quota Codex would leave unused at this pace is at least
-10 points per day left (30 at three days, 10 at one), the quota line ends with "Astra is on". The script checks it
-again at every run, so it switches itself off as the Astra runs use up that spare. While it is on:
+Any day of the week, while Codex is under 80% and the quota it would leave unused at this pace (the spare) is at
+least 5 points, the quota line says "Astra is on". The script checks it again at every run, so it switches itself off
+as the Astra runs use up that spare. The user (5/12): Astra used more aggressively than in the last 3 days only.
+An Astra run costs about 5-6 times a Sol run (logs to 5/12). While it is on:
 
 - Pass `--important` to implementations, code reviews and merge-conflict runs: they run on `gpt-6.2-astra`, about
   as good as Opus but much hungrier. Other runs stay on Sol or Luna.
-- Complex implementations, subtle diagnoses and critical fixes go to Codex too, with `--important`; Claude reviews
-  the result before calling it done. The user (24/11): "if we have Astra enabled you can give it more complex things and
-  review them afterwards". Decisions (hotfix or not), design, unclear requirements, CI workflows and
-  tooling, and the dialogue with the user stay with Claude.
+- Only while Fable is off (Claude's week at 70% or more; the line then says so), complex implementations, subtle
+  diagnoses and critical fixes go to Codex too, with `--important`; Claude reviews the result before calling it
+  done. Below 70% they go to `sub-claude` on Fable (class `hard`). The user (24/11): "if we have Astra enabled you
+  can give it more complex things and review them afterwards". Decisions (hotfix or not), design, unclear
+  requirements, CI workflows and tooling, and the dialogue with the user stay with Claude.
 - A task already started on Astra finishes on Codex even if Astra switches off meanwhile.
 
 ## Run

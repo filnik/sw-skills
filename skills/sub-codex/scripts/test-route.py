@@ -52,6 +52,17 @@ for kind, bands in qr.LADDER.items():
         ok = order.index(e) >= order.index(floors[m])
         print(f"{'ok  ' if ok else 'FAIL'} floor kept: {kind} {band} {m} {e}")
         fail |= not ok
+# The hard class: Fable xhigh while Claude's week is under 70% and the 5 hours under 60%, then Opus xhigh.
+for name, claude, expected in [
+    ("hard at Claude 47%: Fable xhigh", {"used": 47.0, "five": 14}, ("fable", "xhigh")),
+    ("hard at Claude 69%: Fable xhigh", {"used": 69.0, "five": 10}, ("fable", "xhigh")),
+    ("hard at Claude 70%: Opus xhigh", {"used": 70.0, "five": 10}, ("opus", "xhigh")),
+    ("hard with 5 hours at 60%: Opus xhigh", {"used": 30.0, "five": 60}, ("opus", "xhigh")),
+    ("hard with Claude limits unreadable: Fable xhigh", None, ("fable", "xhigh")),
+]:
+    got = qr.pick("hard", claude and {**claude, "reset": now + 86400}, now)
+    print(f"{'ok  ' if got == expected else 'FAIL'} {name}")
+    fail |= got != expected
 for name, claude_spare, claude, expected in [
     ("Claude 11% and 5 hours 16% and spare 40: ample", 40, {"used": 11.0, "five": 16}, "ample"),
     ("Claude 30% and 5 hours 35%: normal", 40, {"used": 30.0, "five": 35}, "normal"),
@@ -102,6 +113,17 @@ for name, codex_used, cfg, cwd, expected in [
     line = qr.route_line(cwd, {"used": float(codex_used), "reset": now + 86400}, claude, now, cfg)
     print(f"{'ok  ' if expected in line else 'FAIL'} route line: {name}")
     fail |= expected not in line
+
+# With Astra on, the hard work goes to Codex too only when Fable is off (Claude at 70% or more).
+qr.spare = lambda w, now: 20
+hard_to_codex = "Complex implementations, subtle diagnoses and critical fixes go to Codex too"
+for name, claude_used, expected in [("Astra on and Fable on: hard work stays on Fable", 47.0, False),
+                                    ("Astra on and Fable off: hard work to Codex", 72.0, True)]:
+    line = qr.route_line("/", {"used": 30.0, "reset": now + 86400}, {"used": claude_used, "five": 10, "reset": now + 86400},
+                         now, qr.DEFAULTS)
+    ok = "Astra is on" in line and (hard_to_codex in line) == expected
+    print(f"{'ok  ' if ok else 'FAIL'} route line: {name}")
+    fail |= not ok
 
 # The statusline example writes the limits file read_claude reads.
 with tempfile.TemporaryDirectory() as home:

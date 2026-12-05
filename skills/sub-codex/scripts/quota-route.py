@@ -27,19 +27,22 @@ FAST_SLACK = 1.5      # points the fast tier may overshoot at the reset (~one ho
 # period: its reason is known.
 FAST_FREE_FROM = datetime(2026, 11, 25, 11, 52).timestamp()
 FAST_FREE_UNTIL = datetime(2027, 1, 1).timestamp()
-ASTRA_DAYS = 3        # days before the reset from which sub-codex's --important runs may go to Astra
-ASTRA_PER_DAY = 10    # minimum spare per day left until the reset: 30 points at three days, 10 at one
+ASTRA_MIN_SPARE = 5   # sub-codex's --important runs go to Astra, any day, while the spare stays at least this
 CODEX_RESERVE = 80    # Codex weekly usage from which, over budget, the work goes to Claude if Claude has margin
 CLAUDE_WEEK_MAX = 60  # Claude's margin: week at most 60% used (the usage, not the spare: early in the week the
 CLAUDE_FIVE_MAX = 50  # projection is wrong) and the 5-hour window under half, which also stops the chat
+FABLE_UNTIL = 70      # Claude weekly usage below which the hard class runs on Fable (the user, 5/12)
+FABLE_FIVE_MAX = 60   # and the 5-hour window below this, so Fable does not stop the chat
 
 # Model and effort of the Claude agents (sub-claude) by task class and Claude quota. The user's floors (25/11):
 # Sonnet and Opus never below high, Fable never below medium. Price per token: Sonnet 1, Opus 2, Fable 4.
+# The hard class is not here: it follows FABLE_UNTIL (pick()).
 LADDER = {
-    "hard":      {"ample": ("fable", "high"),  "normal": ("fable", "medium"), "tight": ("opus", "high")},
     "judgement": {"ample": ("opus", "xhigh"),  "normal": ("opus", "high"),    "tight": ("sonnet", "high")},
     "gathering": {"ample": ("sonnet", "high"), "normal": ("sonnet", "high"),  "tight": ("sonnet", "high")},
 }
+CLASSES = {"hard": "plans, bugfixes, complex work", "judgement": "reviews, medium work",
+           "gathering": "reading, data, mechanical edits"}
 
 
 # Claude agents in parallel at most, per quota band (the user, 25/11: "balanced on how many tokens you have"; 5/12:
@@ -180,9 +183,9 @@ def tier(w, now):
 
 
 def astra(w, now):
-    # decided at every run: every Astra run lowers the spare, and below the threshold runs go back to Sol
-    days = (w["reset"] - now) / 86400
-    return days <= ASTRA_DAYS and spare(w, now) >= ASTRA_PER_DAY * days
+    # decided at every run: every Astra run lowers the spare, and below the threshold runs go back to Sol. Any day of
+    # the week (the user, 5/12: more aggressive than the last 3 days), never from CODEX_RESERVE, kept for connectors.
+    return w["used"] < CODEX_RESERVE and spare(w, now) >= ASTRA_MIN_SPARE
 
 
 def claude_margin(claude):
@@ -202,6 +205,19 @@ def claude_band(claude, now):
     return "normal"
 
 
+def fable_on(claude):
+    """True while the hard class runs on Fable: Claude's week under FABLE_UNTIL and the 5-hour window under
+    FABLE_FIVE_MAX, or the limits unreadable."""
+    return not claude or claude["used"] < FABLE_UNTIL and claude.get("five", 0) < FABLE_FIVE_MAX
+
+
+def pick(kind, claude, now):
+    """(model, effort) of a Claude agent for a task class."""
+    if kind == "hard":
+        return ("fable", "xhigh") if fable_on(claude) else ("opus", "xhigh")
+    return LADDER[kind][claude_band(claude, now)]
+
+
 def codex_parallel(w, now):
     """Codex runs in parallel: 3 under 70%, 2 above it but within budget (or usage unreadable), 1 over budget."""
     if not w:
@@ -213,7 +229,7 @@ def codex_parallel(w, now):
 
 def ladder_line(claude, now):
     band = claude_band(claude, now)
-    picks = " · ".join(f"{c} {m} {e}" for c, (m, e) in ((c, LADDER[c][band]) for c in LADDER))
+    picks = " · ".join(f"{c} ({what}) {' '.join(pick(c, claude, now))}" for c, what in CLASSES.items())
     return f"Claude agents' model and effort (Claude quota {band}, at most {CLAUDE_PARALLEL[band]} in parallel): {picks}."
 
 
@@ -265,9 +281,10 @@ def route_line(cwd, codex, claude, now, cfg):
     if side == "codex":
         action += f" At most {codex_parallel(codex, now)} Codex runs in parallel."
     if side == "codex" and codex and astra(codex, now):
-        action += (" Astra is on (checked again at every run): pass --important to implementations, code reviews and"
-                   " merges; complex implementations, subtle diagnoses and critical fixes go to Codex too, and Claude"
-                   " reviews the result.")
+        action += " Astra is on (checked again at every run): pass --important to implementations, code reviews and merges."
+        if not fable_on(claude):
+            action += (" Complex implementations, subtle diagnoses and critical fixes go to Codex too, and Claude"
+                       " reviews the result.")
     return (f"quota route: {side} ({why}) - {describe('Claude', claude, now)} · {describe('Codex', codex, now)}. {action}"
             f" {ladder_line(claude, now)}")
 
@@ -288,8 +305,8 @@ def main():
         print("codex" if side == "codex" else "claude usedup" if why.endswith("used up") else "claude reserve")
         return
     if sys.argv[1:2] == ["--claude-pick"]:
-        kind = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] in LADDER else "judgement"
-        print(*LADDER[kind][claude_band(read_claude(now), now)])
+        kind = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] in CLASSES else "judgement"
+        print(*pick(kind, read_claude(now), now))
         return
     try:
         cwd = json.load(sys.stdin).get("cwd") or os.getcwd() if not sys.stdin.isatty() else os.getcwd()
