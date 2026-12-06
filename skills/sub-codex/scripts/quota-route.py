@@ -11,8 +11,7 @@
 # spare = 100 - used - pace x weighted hours until the reset: the quota that, at this pace, expires unused.
 # pace = the larger of the one measured in this window and 100 / the weighted hours of a week.
 # In the first quarter of the window the projection grows with the hours elapsed: the early pace is unreliable.
-# Weights from the author's transcripts (70% Mon-Fri 9-18:30, 19% evening, 11% weekend): weekday 1,
-# evening and weekend 0.25, 3:00-9:00 zero.
+# Hours are weighted per account (WEIGHTS), 3:00-9:00 always zero.
 import glob, json, os, subprocess, sys, time
 from datetime import datetime
 from pathlib import Path
@@ -33,6 +32,13 @@ CLAUDE_WEEK_MAX = 60  # Claude's margin: week at most 60% used (the usage, not t
 CLAUDE_FIVE_MAX = 50  # projection is wrong) and the 5-hour window under half, which also stops the chat
 FABLE_UNTIL = 70      # Claude weekly usage below which the hard class runs on Fable (the user, 5/12)
 FABLE_FIVE_MAX = 60   # and the 5-hour window below this, so Fable does not stop the chat
+
+# Weight of an hour by account: "work" from the author's work transcripts (70% Mon-Fri 9-18:30, 19% evening, 11%
+# weekend); "personal" the other way round (the user, 6/12; ~/.claude 5/11-6/12: 53% weekend, 29% weekday 9-18:30,
+# 14% weekday evenings). Codex runs only in the work folders, so it keeps "work".
+WEIGHTS = {"work": {"office": 1.0, "evening": 0.25, "weekend": 0.25},
+           "personal": {"office": 0.25, "evening": 1.0, "weekend": 2.0}}
+PERSONAL_CLAUDE = {".claude"}   # Claude config folders of the personal account; the others (.claude-docu) are work
 
 # Model and effort of the Claude agents (sub-claude) by task class and Claude quota. The user's floors (25/11):
 # Sonnet and Opus never below high, Fable never below medium. Price per token: Sonnet 1, Opus 2, Fable 4.
@@ -101,19 +107,22 @@ def and_list(items):
     return ", ".join(items[:-1]) + " and " + items[-1] if len(items) > 1 else "".join(items)
 
 
-def weight(ts):
+def weight(ts, kind="work"):
     t = datetime.fromtimestamp(ts)
     h = t.hour + t.minute / 60
     if 3 <= h < 9:
         return 0.0
-    return 1.0 if t.weekday() < 5 and 9 <= h < 18.5 else 0.25
+    w = WEIGHTS[kind]
+    if t.weekday() >= 5:
+        return w["weekend"]
+    return w["office"] if 9 <= h < 18.5 else w["evening"]
 
 
-def hours(a, b):
+def hours(a, b, kind="work"):
     """Weighted hours between two epochs, in quarter-hour steps."""
     total, t = 0.0, a
     while t < b:
-        total += weight(t) * min(900, b - t) / 3600
+        total += weight(t, kind) * min(900, b - t) / 3600
         t += 900
     return total
 
@@ -140,6 +149,7 @@ def read_claude(now):
     w = window(d.get("week_pct"), d.get("week_at"), now)
     if w:
         w["five"] = (d.get("five_pct") or 0) if (d.get("five_at") or 0) > now else 0
+        w["weights"] = "personal" if name in PERSONAL_CLAUDE else "work"
     return w
 
 
@@ -166,10 +176,11 @@ def read_codex(now):
 
 
 def spare(w, now):
-    nominal = 100 / hours(now, now + WEEK)
-    elapsed = hours(w["reset"] - WEEK, now)
+    kind = w.get("weights", "work")
+    nominal = 100 / hours(now, now + WEEK, kind)
+    elapsed = hours(w["reset"] - WEEK, now, kind)
     rate = max(nominal, w["used"] / elapsed) if elapsed >= 1 else nominal
-    remaining = hours(now, w["reset"])
+    remaining = hours(now, w["reset"], kind)
     rate *= min(1, 4 * elapsed / (elapsed + remaining))
     return 100 - w["used"] - rate * remaining
 

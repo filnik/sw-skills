@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Checks quota-route.py's route: Codex up to 70%, then fast or slow; from 80% and over budget to Claude only if
+# Checks quota-route.py's hour weights per account and its route: Codex up to 70%, then fast or slow; from 80% and over budget to Claude only if
 # Claude has margin (week at most 60%, 5 hours under 50%); Codex used up always to Claude. Then the ladder, the
 # parallel runs and the route line's wording from the sub_codex config, and the fast tier free until the promo ends.
 import importlib.util, json, os, subprocess, sys, tempfile, time
@@ -43,6 +43,27 @@ for name, used, expected in [("promo, 75% over budget: fast tier", 75.0, "fast t
     got = qr.route({"used": used, "reset": when + 86400}, None, when)[1]
     print(f"{'ok  ' if got.startswith(expected) else 'FAIL'} route {name}" + ("" if got.startswith(expected) else f": {got}"))
     fail |= not got.startswith(expected)
+
+# Hour weights per account: the personal one is the work one turned round, with the weekend at 2. The week of 6/12
+# (51% used, mostly on the weekend) is tight with the work weights and not with the personal ones.
+fresh = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(fresh)
+for name, kind, when, expected in [
+    ("work weights: Tuesday 11:00 counts 1", "work", datetime(2026, 12, 8, 11), 1.0),
+    ("personal weights: Tuesday 11:00 counts 0.25", "personal", datetime(2026, 12, 8, 11), 0.25),
+    ("personal weights: Tuesday 21:00 counts 1", "personal", datetime(2026, 12, 8, 21), 1.0),
+    ("personal weights: Saturday 15:00 counts 2", "personal", datetime(2026, 12, 5, 15), 2.0),
+    ("personal weights: Saturday 5:00 counts 0", "personal", datetime(2026, 12, 5, 5), 0.0),
+]:
+    got = fresh.weight(when.timestamp(), kind)
+    print(f"{'ok  ' if got == expected else 'FAIL'} {name}")
+    fail |= got != expected
+week_end, sunday = datetime(2026, 12, 9, 22).timestamp(), datetime(2026, 12, 6, 17).timestamp()
+for name, kind, expected in [("heavy weekend, work weights: tight", "work", "tight"),
+                             ("heavy weekend, personal weights: normal", "personal", "normal")]:
+    got = fresh.claude_band({"used": 51.0, "five": 28, "reset": week_end, "weights": kind}, sunday)
+    print(f"{'ok  ' if got == expected else 'FAIL'} {name}" + ("" if got == expected else f": {got}"))
+    fail |= got != expected
 
 # Claude agents' ladder: never Sonnet or Opus below high, never Fable below medium.
 floors = {"sonnet": "high", "opus": "high", "fable": "medium"}
