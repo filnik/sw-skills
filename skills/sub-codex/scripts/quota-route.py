@@ -41,7 +41,10 @@ LADDER = {
     "judgement": {"ample": ("opus", "xhigh"),  "normal": ("opus", "high"),    "tight": ("sonnet", "high")},
     "gathering": {"ample": ("sonnet", "high"), "normal": ("sonnet", "high"),  "tight": ("sonnet", "high")},
 }
-CLASSES = {"hard": "plans, bugfixes, complex work", "judgement": "reviews, medium work",
+# The user (6/12): Fable only where the thinking is still to be done; a fix a verified review already settled, or an
+# implementation with a settled design, is judgement work.
+CLASSES = {"hard": "plans, security, design of root or safety-critical code, diagnoses with the cause still open",
+           "judgement": "reviews, implementations with a settled design, verified fixes",
            "gathering": "reading, data, mechanical edits"}
 
 
@@ -230,7 +233,8 @@ def codex_parallel(w, now):
 def ladder_line(claude, now):
     band = claude_band(claude, now)
     picks = " · ".join(f"{c} ({what}) {' '.join(pick(c, claude, now))}" for c, what in CLASSES.items())
-    return f"Claude agents' model and effort (Claude quota {band}, at most {CLAUDE_PARALLEL[band]} in parallel): {picks}."
+    return (f"Claude agents' model and effort (Claude quota {band}, at most {CLAUDE_PARALLEL[band]} in parallel, each"
+            f" only for an independent part worth its own agent): {picks}.")
 
 
 def route(codex, claude, now):

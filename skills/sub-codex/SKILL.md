@@ -63,11 +63,15 @@ as much as we can to Claude".
   the allowed folders).
 - Decide once per task: a task started on one side finishes there.
 - Claude agents' model and effort: the quota line ends with the pick for each class, from Claude's quota (ample,
-  normal, tight). Pass both `model` and `effort` in the Agent call. `hard`: plans, bugfixes (the cause and the fix),
-  critical fixes, subtle diagnoses, complex implementations (`--important` runs); on Fable xhigh while Claude's week
-  is under 70% (`FABLE_UNTIL`), then Opus xhigh. The user (5/12): "one (or more) Fable agents for planning, bugfixes
-  or complex work, and as long as Claude's quota is under 70% you use them"; "Fable xhigh, then Opus xhigh". `judgement`: reviews, medium
-  implementations, other analyses (default `xhigh` runs). `gathering`: reading, data, re-runs, mechanical edits
+  normal, tight). Pass both `model` and `effort` in the Agent call. `hard`: plans, security work, the design of root
+  or safety-critical code, bugs and diagnoses whose cause is still open (`--important` runs); on Fable xhigh while
+  Claude's week is under 70% (`FABLE_UNTIL`), then Opus xhigh. The user (5/12): "one (or more) Fable agents for
+  planning, bugfixes or complex work, and as long as Claude's quota is under 70% you use them"; "Fable xhigh, then
+  Opus xhigh". The user (6/12) narrowed it: Fable only for security, root-code design and open diagnoses; fixes
+  already verified go to Opus. On 5-6/12, 8 of 11 Fable agents ran fix lists a verified review had settled, or specs
+  already approved: Opus work at twice the price, and 76-90% of the use in the two 5-hour windows that ran out.
+  `judgement`: reviews, implementations with a settled design, fixes whose cause, fix and test are already settled
+  (a verified review's list, critical code included), other analyses (default `xhigh` runs). `gathering`: reading, data, re-runs, mechanical edits
   (`--effort high`). The user (25/11): "I would not go below high for Sonnet and Opus, nor below medium for Fable";
   the table is `LADDER` in `quota-route.py`.
 
@@ -80,7 +84,8 @@ many tokens you have, without waste, and balancing model and effort to the task"
 - **Split only when** the parts are independent (different files, no decision that waits on another part), each
   is large enough to be worth an agent, and each can be checked on its own. Otherwise use one agent. Every agent
   pays its own start-up (rules, files: 20-40k tokens), and the merge falls on the caller.
-- **How many at most:** from the quota line.
+- **How many at most:** from the quota line. The ceiling is not a target: the user (6/12) keeps 10 "as long as
+  it makes sense", so the count comes from the rule above.
   - Claude agents: 10 when the quota is ample, 2 when normal, 1 when tight (`CLAUDE_PARALLEL`).
   - Codex runs: 3 below 70% of its week, 2 above it but within budget, 1 when over budget (`codex_parallel`).
 - **Model and effort per part, not per task.** The gathering parts go on `gathering` (Sonnet high, or Luna on
@@ -93,8 +98,9 @@ many tokens you have, without waste, and balancing model and effort to the task"
 
 Not for implementing CI workflows, shell/build scripts or tooling, subtle diagnoses (concurrency, lifecycle,
 state machines, Compose/CMP internals, caches and races), or critical fixes (release-blocking or user data).
-These stay with Claude, or go to the `sub-claude` agent (class `hard`, model and effort from the quota line) with a
-narrow question when they need a lot of reading. Codex keeps well-specified app code, mechanical refactors, tests, data queries and evidence,
+These stay with Claude, or go to the `sub-claude` agent (model and effort from the quota line) with a narrow
+question when they need a lot of reading: class `hard` while the cause is open, `judgement` once a verified review
+has settled the fix. Codex keeps well-specified app code, mechanical refactors, tests, data queries and evidence,
 and, when the quota line says so (Astra on and Claude at 70% or more), also complex implementations, subtle
 diagnoses and critical fixes (below).
 
