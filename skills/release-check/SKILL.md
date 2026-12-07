@@ -62,7 +62,8 @@ says how many Codex runs may run together and whether Claude agents have room:
   room: one `sub-claude` Agent call each, with the model and effort of the line's class (`bugs` judgement, the
   others gathering) and this prompt: "Working directory: <checkout>. Your task is in $S/release-check-<source>.md:
   read it and do it. You run as a Claude agent, not as Codex: the brief's `Claude:` line says how to reach the
-  data, and the Workers paragraph is Codex's only. Read-only everywhere. Final message in <the user's language>."
+  data, and the Workers paragraph is Codex's only. Write the report file the brief names: it is asked for, and it is
+  what gets read afterwards. Read-only everywhere else. Final message in <the user's language>."
 - The rest start as Codex runs end.
 
 Tell the user it takes 5–15 minutes. A run that stops on auth, quota or a missing connector: say which and what it
