@@ -1,6 +1,6 @@
 ---
 name: crashes
-description: Production crashes of an app release, from Firebase Crashlytics or Sentry through their MCP servers - the top crashes of a version, which are new or worse than in the previous version over the same window, the app code each one points to, and whether it already has an issue. Then proposes what to fix now, what to file and what to ignore. Read-only on the crash tool. Use for "/crashes", "/crashes 2.4.0", "crashes of the new release", "is the release healthy?", "top crashes", "what is this crash", "crash-free", "i crash della release", "la 2.4.0 è sana?", "ci sono crash nuovi?", "guarda Crashlytics", "guarda Sentry". Not for app logs and analytics, a crash in a CI run (ci-why), or a crash on a phone you are testing (device-test).
+description: Production crashes of an app release, from Firebase Crashlytics or Sentry through their MCP servers - the top crashes of a version, which are new or worse than in the previous version over the same window, the app code each one points to, and whether it already has an issue. Then proposes what to fix now, what to file and what to ignore. Read-only on the crash tool. Use for "/crashes", "/crashes 2.4.0", "crashes of the new release", "top crashes", "what is this crash", "crash-free", "i crash della release", "ci sono crash nuovi?", "guarda Crashlytics", "guarda Sentry". Not for the whole rollout gate with logs, analytics and bugs (release-check), a crash in a CI run (ci-why), or a crash on a phone you are testing (device-test).
 ---
 
 # crashes

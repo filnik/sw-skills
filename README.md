@@ -19,6 +19,7 @@ reading the history, checking production crashes, and knowing where you are.
 | `/dev:history` | When and by which PR something was introduced, which release has a fix, what changed between two versions. | nothing |
 | `/dev:standup` | Your standup from what really happened: commits, PRs opened, merged and reviewed, issues. Ready to paste. | nothing |
 | `/dev:crashes` | The crashes of a release from Crashlytics or Sentry, new or worse than the previous version, with the code they point to. | nothing |
+| `/dev:release-check` | Whether a release in staged rollout can go on: crashes, production errors, the main funnel and the bugs of the last days against the previous version, one Codex run per source, then a gate per platform and a verdict per bug (regression, blocks, hotfix). | nothing |
 | `/dev:release-notes` | The release notes of a version from every PR merged since the last tag, written for users, in the repo's changelog format. | on your ok |
 | `/dev:disk-cleanup` | Finds regenerable build output in idle projects, stale Xcode and Gradle data and caches, shows a numbered report, deletes only what you pick after re-checking each item. | what you pick |
 | `/dev:memguard` | Installs a background guard that kills a command started by Claude Code or Codex when its memory explodes (20 GB and still growing fast, or 30 GB), before the Mac freezes; tells you what it killed. macOS. | a LaunchAgent, on install |
@@ -53,7 +54,7 @@ You don't have to type the commands: "pick the next bug", "open an issue for thi
                                                                        /dev:ci-why              /dev:merge
                                     lost the thread at any point? /dev:recap
 
-morning: /dev:my-prs, /dev:standup    release: /dev:release-notes    after it: /dev:crashes ──▶ /dev:ticket
+morning: /dev:my-prs, /dev:standup    release: /dev:release-notes    rollout: /dev:release-check ──▶ /dev:ticket
 ```
 
 ## Install

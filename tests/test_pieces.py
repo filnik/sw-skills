@@ -12,7 +12,8 @@ import tempfile
 from pathlib import Path
 
 SKILLS = Path(__file__).resolve().parents[1] / "skills"
-PIECES = {"pick": ["gates", "pr-shaping"], "ci-why": ["known-causes"], "crashes": ["gates"], "my-prs": ["base-lag"]}
+PIECES = {"pick": ["gates", "pr-shaping"], "ci-why": ["known-causes"], "crashes": ["gates"], "my-prs": ["base-lag"],
+          "release-check": ["gates"]}
 BOOK = """# Team playbook
 
 Intro, read by no skill.
