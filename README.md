@@ -364,9 +364,10 @@ call still lands in the sandbox, the script stops before Codex starts and exits 
 
 The thresholds sit at the top of `quota-route.py`: `FAST_ALWAYS`, `FAST_SLACK`, `CODEX_RESERVE`, Astra's minimum spare
 (`ASTRA_MIN_SPARE`), Claude's margin, the `LADDER` of Claude models and efforts, `FABLE_UNTIL` for the hard class,
-`CLAUDE_PARALLEL`. `weight()` holds the author's working
-hours (weekdays 9-18:30 count fully, evenings and weekends a quarter, 3-9 nothing), which shape the pace and the
-spare: set your own.
+`CLAUDE_PARALLEL`. `WEIGHTS` holds the author's hours per account, which shape the pace and the spare: on the work
+account weekdays 9-18:30 count fully, evenings and weekends a quarter; on the personal Claude account
+(`PERSONAL_CLAUDE`, `~/.claude`) weekdays 9-18:30 count a quarter, evenings fully, weekends double; 3-9 nothing on
+both. Set your own.
 
 ### Tests
 
