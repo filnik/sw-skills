@@ -1,12 +1,12 @@
 ---
 name: release-check
-description: Health check of an app release during its staged rollout - crashes, errors in the production logs, the main funnel in product analytics, and the bugs filed and fixes merged in the last days, each compared with the previous version over the same window. One Codex run per source in parallel through sub-codex; Claude checks the numbers and gives a gate per platform (go on with the rollout, hold, not enough data) and a verdict per bug (regression? blocks the rollout? hotfix?). Read-only. Use for "/release-check", "/release-check 2.4.0", "how is the release going", "is the release healthy", "can Android go to 50%", "rollout gate", "any regressions in the release", "bugs blocking the release", "come sta andando la release", "la release è sana?", "posso passare al 50%?", "ci sono bug nella release?". Not for crashes alone (crashes), one question on one data source, the release checklist's steps, or whether one error already has a ticket.
+description: Health check of an app release during its staged rollout - crashes, errors in the production logs, the main funnel in product analytics, and the bugs filed and fixes merged in the last days, each compared with the previous version over the same window. One run per source in parallel, on Codex through sub-codex and on Claude agents past Codex's cap; Claude checks the numbers and gives a gate per platform (go on with the rollout, hold, not enough data) and a verdict per bug (regression? blocks the rollout? hotfix?). Read-only. Use for "/release-check", "/release-check 2.4.0", "how is the release going", "is the release healthy", "can Android go to 50%", "rollout gate", "any regressions in the release", "bugs blocking the release", "come sta andando la release", "la release è sana?", "posso passare al 50%?", "ci sono bug nella release?". Not for crashes alone (crashes), one question on one data source, the release checklist's steps, or whether one error already has a ticket.
 ---
 
 # release-check: is the release in rollout healthy, and does any bug block it?
 
 ```
-project pieces → versions, window, known facts → render.py: one brief per source → Codex runs in parallel → check → gate per platform + verdict per bug
+project pieces → versions, window, known facts → render.py: one brief per source → Codex and Claude runs in parallel → check → gate per platform + verdict per bug
 ```
 
 Read-only everywhere: nothing is filed, edited, muted, commented or ramped. A hold, a hotfix or a ticket is a
@@ -22,7 +22,8 @@ python3 "${CLAUDE_SKILL_DIR}/../../shared/project_config.py" section release-che
 
 The section gives the project's release facts (how to find the versions and the rollout start, the checkout, the
 overdue steps, who to ask) and one `### <source>` piece per data source: `crashes`, `logs`, `analytics`, `bugs`,
-read by `render.py`. A source without a piece is not run; with no piece at all, `crashes` and `bugs` run on their
+read by `render.py`. A piece's `Claude:` line says how a Claude agent reaches that source's data (§3); without
+one, only Codex runs it. A source without a piece is not run; with no piece at all, `crashes` and `bugs` run on their
 defaults (the `crashes` skill's method, GitHub issues and PRs). `### gates` adds to §4, or replaces it when its first
 line reads `Replaces the default.`; other text in the section wins where it and this skill both speak.
 
@@ -48,12 +49,21 @@ It writes `$S/release-check-<source>.md` for each source and prints the window a
 
 ## 3. Run
 
-One Bash call per brief, in one message, each alone with `run_in_background: true`, no more at once than the
-quota line allows (the rest as runs end):
+Start every brief that can start, in one message, each call alone with `run_in_background: true`. The quota line
+says how many Codex runs may run together and whether Claude agents have room:
 
-`bash ~/.claude/skills/sub-codex/scripts/sub-codex.sh --full --effort high --cd <checkout> --name release-check-<source> --file $S/release-check-<source>.md`
+- **Codex**, up to its cap, the sources without a `Claude:` line first (only Codex reaches their data):
 
-For `bugs`, the same call without `--effort high`: the blame and merge-base work needs sub-codex's default effort.
+  `bash ~/.claude/skills/sub-codex/scripts/sub-codex.sh --full --effort high --cd <checkout> --name release-check-<source> --file $S/release-check-<source>.md`
+
+  For `bugs`, the same call without `--effort high`: the blame and merge-base work needs sub-codex's default effort.
+  Exit 5 (Codex reserved or used up): make the Agent call it prints.
+- **Claude**, the briefs past the Codex cap that have a `Claude:` line, while the quota line gives Claude agents
+  room: one `sub-claude` Agent call each, with the model and effort of the line's class (`bugs` judgement, the
+  others gathering) and this prompt: "Working directory: <checkout>. Your task is in $S/release-check-<source>.md:
+  read it and do it. You run as a Claude agent, not as Codex: the brief's `Claude:` line says how to reach the
+  data, and the Workers paragraph is Codex's only. Read-only everywhere. Final message in <the user's language>."
+- The rest start as Codex runs end.
 
 Tell the user it takes 5–15 minutes. A run that stops on auth, quota or a missing connector: say which and what it
 needs, and give the verdict on the others.
