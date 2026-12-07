@@ -102,15 +102,27 @@ def exe_path(pid):
     return buf.value.decode(errors="replace") if n > 0 else ""
 
 
+# Where a codex binary is Codex: its own installer, npm, Homebrew (formula and
+# cask), the desktop app. Another program named codex is not Codex.
+CODEX_FOLDERS = ("/.codex/packages/", "/node_modules/@openai/codex", "/Cellar/codex/",
+                 "/Caskroom/codex/", "/Codex.app/Contents/")
+
+
 def is_agent_path(path):
-    """Claude Code (native install) or Codex."""
-    return "/.local/share/claude/versions/" in path or os.path.basename(path) == "codex"
+    """Claude Code (native install), or the codex binary of a Codex install."""
+    if "/.local/share/claude/versions/" in path:
+        return True
+    name = os.path.basename(path)
+    if name != "codex" and not (name.startswith("codex-") and name.endswith("-apple-darwin")):
+        return False
+    return any(folder in path for folder in CODEX_FOLDERS)
 
 
 def is_agent_root(path, parent_path):
-    """An agent, unless started directly by an agent binary: that is a helper
-    such as Claude Code's embedded ripgrep, which re-executes Claude's binary."""
-    return is_agent_path(path) and not is_agent_path(parent_path)
+    """An agent, unless it runs the very program its parent runs: that is a
+    helper such as Claude Code's embedded ripgrep, which re-executes Claude's
+    binary. An agent that another agent started (Codex from Claude) is an agent."""
+    return path != parent_path and is_agent_path(path)
 
 
 def default_is_agent(proc, procs):
