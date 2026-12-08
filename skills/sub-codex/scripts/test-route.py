@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Checks quota-route.py's hour weights per account and its route: Codex up to 70%, then fast or slow; from 80% and over budget to Claude only if
+# Checks quota-route.py's hour weights per account and its route: Codex up to 70%, then fast or slow; from 95% and over budget to Claude only if
 # Claude has margin (week at most 60%, 5 hours under 50%); Codex used up always to Claude. Then the ladder, the
 # parallel runs and the route line's wording from the sub_codex config, and the fast tier free until the promo ends.
 import importlib.util, json, os, subprocess, sys, tempfile, time
@@ -14,10 +14,10 @@ for name, codex_used, codex_spare, claude, expected in [
     ("Codex 50%: Codex", 50, -20, {"used": 20.0, "five": 10}, "codex"),
     ("Codex 85% within budget: Codex", 85, 5, {"used": 20.0, "five": 10}, "codex"),
     ("Codex 75% over budget: slow Codex", 75, -10, {"used": 20.0, "five": 10}, "codex"),
-    ("Codex 82% over budget and Claude 20%: Claude", 82, -10, {"used": 20.0, "five": 10}, "claude"),
-    ("Codex 82% over budget and Claude 5 hours at 55%: slow Codex", 82, -10, {"used": 20.0, "five": 55}, "codex"),
-    ("Codex 82% over budget and Claude week at 65%: slow Codex", 82, -10, {"used": 65.0, "five": 10}, "codex"),
-    ("Codex 82% over budget and Claude limits unreadable: slow Codex", 82, -10, None, "codex"),
+    ("Codex 96% over budget and Claude 20%: Claude", 96, -10, {"used": 20.0, "five": 10}, "claude"),
+    ("Codex 96% over budget and Claude 5 hours at 55%: slow Codex", 96, -10, {"used": 20.0, "five": 55}, "codex"),
+    ("Codex 96% over budget and Claude week at 65%: slow Codex", 96, -10, {"used": 65.0, "five": 10}, "codex"),
+    ("Codex 96% over budget and Claude limits unreadable: slow Codex", 96, -10, None, "codex"),
     ("Codex 100%: Claude", 100, -30, {"used": 90.0, "five": 90}, "claude"),
 ]:
     qr.spare = lambda w, now, s=codex_spare: s
@@ -25,11 +25,11 @@ for name, codex_used, codex_spare, claude, expected in [
     print(f"{'ok  ' if got == expected else 'FAIL'} {name}")
     fail |= got != expected
 
-# OpenAI's promo: through 31/12/2026 the fast tier also over budget, but only below 80%; then the budget decides again.
+# OpenAI's promo: through 31/12/2026 the fast tier also over budget, but only below 95%; then the budget decides again.
 qr.spare = lambda w, now: -20
 for name, used, when, expected in [
     ("Codex 75% over budget on 31/12/2026: fast", 75.0, datetime(2026, 12, 31, 18).timestamp(), "fast"),
-    ("Codex 90% over budget on 31/12/2026: default", 90.0, datetime(2026, 12, 31, 18).timestamp(), "default"),
+    ("Codex 96% over budget on 31/12/2026: default", 96.0, datetime(2026, 12, 31, 18).timestamp(), "default"),
     ("Codex 75% over budget on 1/1/2027: default", 75.0, datetime(2027, 1, 1, 9).timestamp(), "default"),
 ]:
     got = qr.tier({"used": used, "reset": when + 86400}, when)
@@ -39,7 +39,7 @@ for name, used, when, expected in [
 # The route line agrees with the tier: over budget during the promo it says fast, not the slower tier.
 when = datetime(2026, 12, 20, 12).timestamp()
 for name, used, expected in [("promo, 75% over budget: fast tier", 75.0, "fast tier over budget"),
-                             ("promo, 85% over budget: slower tier", 85.0, "slower tier")]:
+                             ("promo, 96% over budget: slower tier", 96.0, "slower tier")]:
     got = qr.route({"used": used, "reset": when + 86400}, None, when)[1]
     print(f"{'ok  ' if got.startswith(expected) else 'FAIL'} route {name}" + ("" if got.startswith(expected) else f": {got}"))
     fail |= not got.startswith(expected)
@@ -123,8 +123,8 @@ outside = {**qr.DEFAULTS, "folders": ["/no-such-codex-root"], "label": "Work", "
 claude = {"used": 20.0, "five": 10, "reset": now + 86400}
 qr.spare = lambda w, now: -10
 for name, codex_used, cfg, cwd, expected in [
-    ("reserve and connectors named", 82, named, "/", " Only Tracker, Logs and Traces runs (--needs-codex) still go to Codex."),
-    ("reserve and no connectors named", 82, qr.DEFAULTS, "/", " Only runs that need Codex (--needs-codex) still go to Codex."),
+    ("reserve and connectors named", 96, named, "/", " Only Tracker, Logs and Traces runs (--needs-codex) still go to Codex."),
+    ("reserve and no connectors named", 96, qr.DEFAULTS, "/", " Only runs that need Codex (--needs-codex) still go to Codex."),
     ("used up and connectors named", 100, named, "/", " Tracker, Logs and Traces cannot run until Codex resets: say so."),
     ("used up and no connectors named", 100, qr.DEFAULTS, "/",
      " Runs that need Codex (--needs-codex) cannot run until Codex resets: say so."),

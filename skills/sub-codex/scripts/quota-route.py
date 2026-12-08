@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Where the medium tasks Claude would delegate on its own go: to Codex, except outside the folders Codex may work in
-# or with Codex used up; over budget on the slower tier; from 80% and over budget, while Claude has margin, to Claude
+# or with Codex used up; over budget on the slower tier; from 95% and over budget, while Claude has margin, to Claude
 # agents (sub-claude), with Codex kept in reserve for what only it has.
 # Prints one line for the context (UserPromptSubmit hook). --codex-tier prints Codex's weekly usage, the sub-codex
 # tier (fast or default) and the model of --important runs (astra or sol); --sub-route the way for sub-codex.sh
@@ -27,7 +27,8 @@ FAST_SLACK = 1.5      # points the fast tier may overshoot at the reset (~one ho
 FAST_FREE_FROM = datetime(2026, 11, 25, 11, 52).timestamp()
 FAST_FREE_UNTIL = datetime(2027, 1, 1).timestamp()
 ASTRA_MIN_SPARE = 5   # sub-codex's --important runs go to Astra, any day, while the spare stays at least this
-CODEX_RESERVE = 80    # Codex weekly usage from which, over budget, the work goes to Claude if Claude has margin
+CODEX_RESERVE = 95    # Codex weekly usage from which, over budget, the work goes to Claude if Claude has margin
+                      # (the user, 8/12: use Codex up, keep it for the connectors only from 95%)
 CLAUDE_WEEK_MAX = 60  # Claude's margin: week at most 60% used (the usage, not the spare: early in the week the
 CLAUDE_FIVE_MAX = 50  # projection is wrong) and the 5-hour window under half, which also stops the chat
 FABLE_UNTIL = 70      # Claude weekly usage below which the hard class runs on Fable (the user, 5/12)

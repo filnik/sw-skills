@@ -43,7 +43,7 @@ allowed `--cd` with paths pointing elsewhere). The skills built on sub-codex pas
 
 Every prompt carries a `quota route:` line (UserPromptSubmit hook, `scripts/quota-route.py`). In the allowed folders
 it routes to Codex: fast below 70% of Codex's weekly usage, and from 70% fast while within budget, the slower tier
-when over it (negative Codex spare); sub-codex picks the tier by itself. From 80% and over budget, while Claude has
+when over it (negative Codex spare); sub-codex picks the tier by itself. From 95% and over budget, while Claude has
 margin (week at most 60% used, 5h window under 50%), it routes to `claude`: Codex is kept for what only it has
 (`codex_only`). The user (25/11): "better to run out of Codex before Claude… if Codex gets too strained, let's send
 as much as we can to Claude".
@@ -106,7 +106,7 @@ diagnoses and critical fixes (below).
 
 ## Astra
 
-Any day of the week, while Codex is under 80% and the quota it would leave unused at this pace (the spare) is at
+Any day of the week, while Codex is under 95% and the quota it would leave unused at this pace (the spare) is at
 least 5 points, the quota line says "Astra is on". The script checks it again at every run, so it switches itself off
 as the Astra runs use up that spare. The user (5/12): Astra used more aggressively than in the last 3 days only.
 An Astra run costs about 5-6 times a Sol run (logs to 5/12). While it is on:
@@ -157,7 +157,7 @@ Options:
   reset going over by at most `FAST_SLACK` (about an hour of work), and uses the default tier otherwise or when the
   usage cannot be read. It is decided again at every run, so a fast tier that spends too much switches itself off.
   Until 31/12/2026 (`FAST_FREE_UNTIL`, OpenAI's promo of a fast tier at no extra cost) it stays fast also over
-  budget, but only below `CODEX_RESERVE` (80%): on this account the logs do not show the fast tier cheaper.
+  budget, but only below `CODEX_RESERVE` (95%): on this account the logs do not show the fast tier cheaper.
   Callers pass nothing for it. `--fast` forces the fast tier: only when the user asks for speed.
 - Fast tier cost watch: once a day the quota hook starts `scripts/fast-cost-watch.py` in the background. It notifies
   the user (`ds-notify`, or a macOS notification without it; once per finding, kept only when the notification went
