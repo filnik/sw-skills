@@ -1,6 +1,6 @@
 ---
 name: mobile-design
-description: Designs mobile app screens and flows (iOS, Android, shared-UI apps) as a claude.ai Design canvas of phone artboards, the same way every time. Codex reads the request, the app's code and knowledge base and writes the design brief (screens, real copy, states, platform differences); the artifact-maker agent draws the canvas on the project's design system following shared mobile rules (platform conventions, states, worst-case data, genuinely different variants); Codex reviews the artboards and the fixes go back to the same agent. Use for "/mobile-design", "design the screen for…", "mobile mockup of the new flow", "propose 3 variants of this screen", "what should the UI of … look like", "revise this design canvas", "fai il design della schermata", "mockup mobile", "proponi delle varianti", "rivedi il canvas". Not for web pages, reports or dashboards (artifact-maker directly), implementing a design in code, or changing a design system's rules.
+description: Designs mobile app screens and flows (iOS, Android, shared-UI apps) as a claude.ai Design canvas of phone artboards, the same way every time. Codex reads the request, the app's code and knowledge base and writes the design brief (screens, real copy, states, platform differences); the artifact-maker agent draws the canvas on the project's design system following shared mobile rules (platform conventions, states, worst-case data, genuinely different variants); Codex reviews the artboards and the fixes go back to the same agent. Use for "/mobile-design", "design the screen for…", "mobile mockup of the new flow", "propose 3 variants of this screen", "what should the UI of … look like", "show the screen before and after", "revise this design canvas", "fai il design della schermata", "mockup mobile", "proponi delle varianti", "fammi il prima e dopo della schermata", "rivedi il canvas". Not for web pages, reports or dashboards (artifact-maker directly), implementing a design in code, or changing a design system's rules.
 ---
 
 # mobile-design
@@ -15,7 +15,8 @@ the agent's few lines and the review's findings, never the artboards.
 
 First print this skill's section of the project's playbook with
 `python3 "${CLAUDE_SKILL_DIR}/../../shared/project_config.py" section mobile-design`: where it and this skill both
-speak, the section wins, and its design rules go into `request.md` with the decisions.
+speak, the section wins, and its design rules and where it keeps reference images go into `request.md` with the
+decisions.
 
 Settle these from the request and the conversation; ask in chat only what changes what gets drawn, with your
 recommendation first:
@@ -23,14 +24,19 @@ recommendation first:
 - **Canvas:** new, or revise one (a Design canvas URL in the request or earlier in the conversation).
 - **Mode:** `explore` = 3 genuinely different variants of the key screens (5 for a broad decision or on request),
   happy path only; `complete` = one
-  direction drawn whole: flow, states, edge cases. Explore when the request gives a goal but no layout; complete
-  when it names the layout, after a variant is picked, or for a revision.
+  direction drawn whole: flow, states, edge cases; `compare` = the screens as they are today, drawn as faithfully as
+  possible, next to one "after" per option of each open decision. Explore when the request gives a goal but no
+  layout; complete when it names the layout, after a variant is picked, or for a revision; compare when existing
+  screens change and decisions are still open. In `compare` the request lists the decisions and their options,
+  lettered A, B…, the recommended one marked.
 - **Design system:** `default` when the work is for the product of the organization whose default design system the
   account has; `none` for anything else (written out, or the canvas takes the organization's default); the one the
   user names.
 - **Platforms:** what the request or the code says. A shared-UI app (Compose Multiplatform, Flutter, React Native)
   gets one set of screens, plus platform artboards only where the system differs (back, permissions, share sheet,
   pickers, notifications).
+- **Reference images:** absolute paths of real images of today's screens the request carries (attachments,
+  screenshots). In `compare` the brief adds the repo's screenshot-test baselines.
 - **Source:** the repo and the existing screens the design starts from, if any. For an existing canvas, save its
   index for the brief: Artifact `read` with `path: "project/canvas.json"`, then copy the saved file to
   `<run>/source-canvas.json`. The designer reads the artboards itself.
@@ -38,11 +44,15 @@ recommendation first:
 ## 2. Brief
 
 With existing screens or product rules to read, Codex writes it. Write `<run>/request.md`: the request in the
-user's words, the five lines above, anything already decided in the conversation, the playbook section's design
+user's words, the six lines above, anything already decided in the conversation, the playbook section's design
 rules. Then one Bash call alone,
 `run_in_background: true`:
 
 `bash ~/.claude/skills/sub-codex/scripts/sub-codex.sh --cd <repo> --effort high --name md-<slug>-brief --file ~/.claude/skills/mobile-design/codex/brief.md "Run folder: <run>"`
+
+In `compare` no Codex: the brief has to match the reference images, so a Claude agent writes it. Agent call,
+`subagent_type: sub-claude`, class judgement (model and effort from the quota line), prompt
+`Follow ~/.claude/skills/mobile-design/codex/brief.md and look at every reference image you name. Repo: <repo>. Run folder: <run>`.
 
 Without code or product rules to read (a new idea, a personal project), write `<run>/brief.md` yourself with the
 sections of `$K/codex/brief.md` §Output.
@@ -59,10 +69,11 @@ Follow ~/.claude/skills/mobile-design/designer.md.
 Brief: <run>/brief.md
 Canvas root: <run>/canvas
 Title: <screen or flow name, as the user says it>
-Mode: explore, <n> variants | complete
+Mode: explore, <n> variants | complete | compare
 Design system: default | none | <name or URL>
 Canvas URL: <url, when revising>
 Artifact language: the product UI's (English unless the brief says otherwise). Reply language: <user's language>.
+Notes language: <compare only: the request's, else the user's language>
 ```
 
 Keep the agent's ID: every later change to this canvas goes to it.
@@ -81,6 +92,7 @@ nothing else:". One round; what is left goes into the hand-over.
 
 In the user's language: the canvas link, what was drawn (pages, screens, states), the choices that matter for the
 product or the code, the assumptions, the open questions, and the findings declined with why. No artboard dumps.
+In `compare`: the link, then per decision its options by letter, one line each, the recommended one first.
 
 ## Afterwards
 

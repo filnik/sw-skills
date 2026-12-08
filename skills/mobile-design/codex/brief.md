@@ -25,7 +25,8 @@ Do not change any file outside the run folder. No build, no phone.
 Write `<run folder>/brief.md`, at most 120 lines, in English, these sections in this order:
 
 - `# <title>`
-- `## Goal`: who uses it, where (context of use), what job the screen does for them, in at most 4 lines.
+- `## Goal`: who uses it, where (context of use), what job the screen does for them, in at most 4 lines; in
+  `compare`, opening with what the change must do and why.
 - `## Decisions`: the request's decisions and design rules, copied; a rule that names values to read from the code
   (a token scale) gets them listed here with their names.
 - `## Screens`: in flow order. Per screen: purpose; content blocks in priority order, with the real copy from the
@@ -35,6 +36,14 @@ Write `<run folder>/brief.md`, at most 120 lines, in English, these sections in 
 - `## Edge data`: the worst-case values that apply, with the real limits from the code.
 - `## Platform differences`: only where iOS and Android really differ for these screens.
 - `## Today`: how the current screens look and behave, and what the request changes. Omit for new screens.
+  In `compare` mode it is the base of every artboard, so per screen: the reference image (an absolute path from the
+  request, else the repo's screenshot-test baseline of that screen in the closest state, found through the test
+  that renders it; none found: say so), its size in dp/pt, and what in it differs from the case to draw (test data,
+  state); then the layout top to bottom with real values (copy, sizes and colors with their token names, icons,
+  order), enough to redraw the screen without guessing.
+- `## Options` (`compare` only): per decision of the request, in its order and with its letters, what each option
+  changes on which screen, element by element against `## Today`; the recommended one marked. No options beyond
+  the request's.
 - `## Assumptions`: what you decided without evidence.
 - `## Open questions`: only those that change what gets drawn, each with your recommended answer.
 - `## Sources`: `file:line` for every fact above (the designer skips this section).
