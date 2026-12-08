@@ -73,15 +73,20 @@ for kind, bands in qr.LADDER.items():
         ok = order.index(e) >= order.index(floors[m])
         print(f"{'ok  ' if ok else 'FAIL'} floor kept: {kind} {band} {m} {e}")
         fail |= not ok
-# The hard class: Fable xhigh while Claude's week is under 70% and the 5 hours under 60%, then Opus xhigh.
+ok = qr.FABLE == ("fable", "high")
+print(f"{'ok  ' if ok else 'FAIL'} Fable runs at high")
+fail |= not ok
+# The hard class: always Opus xhigh first; it may move to Fable while Claude's week is under 70% and the 5 hours
+# under 60%, or the limits are unreadable.
 for name, claude, expected in [
-    ("hard at Claude 47%: Fable xhigh", {"used": 47.0, "five": 14}, ("fable", "xhigh")),
-    ("hard at Claude 69%: Fable xhigh", {"used": 69.0, "five": 10}, ("fable", "xhigh")),
-    ("hard at Claude 70%: Opus xhigh", {"used": 70.0, "five": 10}, ("opus", "xhigh")),
-    ("hard with 5 hours at 60%: Opus xhigh", {"used": 30.0, "five": 60}, ("opus", "xhigh")),
-    ("hard with Claude limits unreadable: Fable xhigh", None, ("fable", "xhigh")),
+    ("hard at Claude 47%: Opus first and Fable on", {"used": 47.0, "five": 14}, ("opus", "xhigh", True)),
+    ("hard at Claude 69%: Opus first and Fable on", {"used": 69.0, "five": 10}, ("opus", "xhigh", True)),
+    ("hard at Claude 70%: Opus and Fable off", {"used": 70.0, "five": 10}, ("opus", "xhigh", False)),
+    ("hard with 5 hours at 60%: Opus and Fable off", {"used": 30.0, "five": 60}, ("opus", "xhigh", False)),
+    ("hard with Claude limits unreadable: Opus first and Fable on", None, ("opus", "xhigh", True)),
 ]:
-    got = qr.pick("hard", claude and {**claude, "reset": now + 86400}, now)
+    claude = claude and {**claude, "reset": now + 86400}
+    got = (*qr.pick("hard", claude, now), qr.fable_on(claude))
     print(f"{'ok  ' if got == expected else 'FAIL'} {name}")
     fail |= got != expected
 for name, claude_spare, claude, expected in [

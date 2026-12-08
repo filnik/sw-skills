@@ -5,7 +5,7 @@
 # Prints one line for the context (UserPromptSubmit hook). --codex-tier prints Codex's weekly usage, the sub-codex
 # tier (fast or default) and the model of --important runs (astra or sol); --sub-route the way for sub-codex.sh
 # (codex, claude reserve or claude usedup); --claude-pick hard|judgement|gathering the Claude agent's model and
-# effort, which the line also gives for all three classes; --folder DIR exits 4 when Codex may not work in DIR;
+# effort, which the line also gives for all three classes, and "fable" after them when a hard task may move to Fable; --folder DIR exits 4 when Codex may not work in DIR;
 # --language the language of the final message of Codex runs and of sub-claude.
 #
 # spare = 100 - used - pace x weighted hours until the reset: the quota that, at this pace, expires unused.
@@ -31,8 +31,9 @@ CODEX_RESERVE = 95    # Codex weekly usage from which, over budget, the work goe
                       # (the user, 8/12: use Codex up, keep it for the connectors only from 95%)
 CLAUDE_WEEK_MAX = 60  # Claude's margin: week at most 60% used (the usage, not the spare: early in the week the
 CLAUDE_FIVE_MAX = 50  # projection is wrong) and the 5-hour window under half, which also stops the chat
-FABLE_UNTIL = 70      # Claude weekly usage below which the hard class runs on Fable (the user, 5/12)
+FABLE_UNTIL = 70      # Claude weekly usage below which a hard task may move to Fable (the user, 5/12)
 FABLE_FIVE_MAX = 60   # and the 5-hour window below this, so Fable does not stop the chat
+FABLE = ("fable", "high")  # only when the Opus agent of a hard task answers FABLE (the user, 8/12)
 
 # Weight of an hour by account: "work" from the author's work transcripts (70% Mon-Fri 9-18:30, 19% evening, 11%
 # weekend); "personal" the other way round (the user, 6/12; ~/.claude 5/11-6/12: 53% weekend, 29% weekday 9-18:30,
@@ -221,15 +222,16 @@ def claude_band(claude, now):
 
 
 def fable_on(claude):
-    """True while the hard class runs on Fable: Claude's week under FABLE_UNTIL and the 5-hour window under
+    """True while a hard task may move to Fable: Claude's week under FABLE_UNTIL and the 5-hour window under
     FABLE_FIVE_MAX, or the limits unreadable."""
     return not claude or claude["used"] < FABLE_UNTIL and claude.get("five", 0) < FABLE_FIVE_MAX
 
 
 def pick(kind, claude, now):
-    """(model, effort) of a Claude agent for a task class."""
+    """(model, effort) of a Claude agent for a task class. A hard task starts on Opus, and moves to FABLE only when
+    that agent answers FABLE while fable_on() holds."""
     if kind == "hard":
-        return ("fable", "xhigh") if fable_on(claude) else ("opus", "xhigh")
+        return ("opus", "xhigh")
     return LADDER[kind][claude_band(claude, now)]
 
 
@@ -245,8 +247,11 @@ def codex_parallel(w, now):
 def ladder_line(claude, now):
     band = claude_band(claude, now)
     picks = " · ".join(f"{c} ({what}) {' '.join(pick(c, claude, now))}" for c, what in CLASSES.items())
+    hard = (f"Fable on: a hard task's prompt says 'Fable available.' and moves to {' '.join(FABLE)} only if that agent"
+            " answers FABLE" if fable_on(claude) else "Fable off: hard tasks stay on Opus")
     return (f"Claude agents' model and effort (Claude quota {band}, at most {CLAUDE_PARALLEL[band]} in parallel, each"
-            f" only for an independent part worth its own agent): {picks}.")
+            f" only for an independent part worth its own agent): {picks}. Hard tasks always in a sub-claude agent,"
+            f" never in this chat; {hard} (sub-codex §Fable).")
 
 
 def route(codex, claude, now):
@@ -322,7 +327,8 @@ def main():
         return
     if sys.argv[1:2] == ["--claude-pick"]:
         kind = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] in CLASSES else "judgement"
-        print(*pick(kind, read_claude(now), now))
+        claude = read_claude(now)
+        print(*pick(kind, claude, now), "fable" if kind == "hard" and fable_on(claude) else "")
         return
     try:
         cwd = json.load(sys.stdin).get("cwd") or os.getcwd() if not sys.stdin.isatty() else os.getcwd()

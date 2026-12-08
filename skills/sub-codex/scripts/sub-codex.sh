@@ -51,14 +51,17 @@ if [ "$side" = claude ] && { [ "$kind" = usedup ] || { [ "$needs_codex" = no ] &
   handoff="$out/$(date +%Y%m%d-%H%M%S)-$(printf '%s' "$name" | tr -c 'A-Za-z0-9._-' '-').prompt.md"
   printf '%s\n' "$task" > "$handoff" || exit 2
   if [ "$important" = yes ]; then class=hard; elif [ "$effort" = xhigh ]; then class=judgement; else class=gathering; fi
-  read -r m e < <(python3 "$here/quota-route.py" --claude-pick "$class" 2>/dev/null)
+  read -r m e esc < <(python3 "$here/quota-route.py" --claude-pick "$class" 2>/dev/null)
   m=${m:-opus}; e=${e:-high}
+  fable=""; [ "$esc" = fable ] && fable=" Fable available."
   [ "$kind" = usedup ] && why="Codex is used up" || why="Codex kept for its connectors, Claude has margin"
   echo "sub-codex: Codex not started ($why), exit 5. This is not a Codex failure."
   echo "Run the task on Claude now with one Agent call, then go on with the calling skill's steps:"
   echo "  subagent_type: sub-claude, model: $m, effort: $e (or the Claude agent the calling skill names for this job,"
   echo "  e.g. device-tester for phones, with its own model) · run_in_background: true · description: $name"
-  echo "  prompt: Working directory: $real. Your task is in $handoff: read it and do it. Final message in $lang."
+  echo "  prompt: Working directory: $real. Your task is in $handoff: read it and do it.$fable Final message in $lang."
+  [ -n "$fable" ] && echo "If its final message starts with FABLE:, make the same call again with model: fable, effort: high," \
+    "without 'Fable available.' and with its notes appended (sub-codex §Fable)."
   echo "Read its final message as Codex's: the report file first, by sub-codex §After."
   exit 5
 fi

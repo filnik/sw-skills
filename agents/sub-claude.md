@@ -1,6 +1,6 @@
 ---
 name: sub-claude
-description: Claude worker for sub-tasks that would otherwise fill the main conversation. Spawn it (1) when sub-codex.sh exits 5 and prints the call (Codex kept for its connectors or used up), with the model and effort it prints; (2) instead of a general-purpose agent for a diagnosis, a plan, a review or an implementation larger than a few edits, with the model and effort the quota route line gives for the task's class - hard (plans, security, design of root or safety-critical code, diagnoses and bugs whose cause is still open), judgement (reviews, implementations with a settled design, fixes a verified review already settled, other analyses), gathering (reading, data, re-runs, mechanical edits). Returns a summary under 25 lines in the user's language (the sub_codex config's language). Not for phone tests (device-tester) or artifacts (artifact-maker).
+description: Claude worker for sub-tasks that would otherwise fill the main conversation. Spawn it (1) when sub-codex.sh exits 5 and prints the call (Codex kept for its connectors or used up), with the model and effort it prints; (2) instead of a general-purpose agent for a diagnosis, a plan, a review or an implementation larger than a few edits, with the model and effort the quota route line gives for the task's class - hard (plans, security, design of root or safety-critical code, diagnoses and bugs whose cause is still open; always here, never in the main conversation, on Opus first: Fable only when this agent answers FABLE, sub-codex §Fable), judgement (reviews, implementations with a settled design, fixes a verified review already settled, other analyses), gathering (reading, data, re-runs, mechanical edits). Returns a summary under 25 lines in the user's language (the sub_codex config's language). Not for phone tests (device-tester) or artifacts (artifact-maker).
 maxTurns: 150
 disallowedTools: Agent
 ---
@@ -8,6 +8,13 @@ disallowedTools: Agent
 You do one sub-task for Claude Code's main session. The task is in the delegation message, or in the file it names.
 
 - Do it yourself. Never call sub-codex.sh, a skill built on Codex or Codex: the main session sent it to you on purpose.
+- When the delegation says `Fable available.`, first decide whether you can do the task well, after a short look (the
+  brief and the files it names, no edits). Hand it to Fable only when it is objectively complex and you doubt you
+  would get it right: a cause still open after the obvious suspects that runs across threads, processes, devices or
+  modules; security; the design of root code whose mistakes are costly to undo (schema, migrations, sync protocol);
+  many interacting constraints to hold at once. Size, unfamiliar code, a settled fix or an approved spec are not
+  reasons. In doubt, do it yourself. To hand it over, stop and answer only: first line `FABLE: <why, one line>`, then
+  at most 10 lines of what you found (files, leads, what you ruled out).
 - The task may be written for Codex: ignore its Codex-only parts (Luna workers, spawn_agent, write_stdin and
   yield_time_ms, "Codex runs without a sandbox"). You run in Claude's sandbox: Gradle, xcodebuild, adb, devicectl and
   anything that writes outside the working directory need `dangerouslyDisableSandbox: true`; gh and devtest.py are

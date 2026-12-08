@@ -64,16 +64,24 @@ as much as we can to Claude".
 - Decide once per task: a task started on one side finishes there.
 - Claude agents' model and effort: the quota line ends with the pick for each class, from Claude's quota (ample,
   normal, tight). Pass both `model` and `effort` in the Agent call. `hard`: plans, security work, the design of root
-  or safety-critical code, bugs and diagnoses whose cause is still open (`--important` runs); on Fable xhigh while
-  Claude's week is under 70% (`FABLE_UNTIL`), then Opus xhigh. The user (5/12): "one (or more) Fable agents for
-  planning, bugfixes or complex work, and as long as Claude's quota is under 70% you use them"; "Fable xhigh, then
-  Opus xhigh". The user (6/12) narrowed it: Fable only for security, root-code design and open diagnoses; fixes
-  already verified go to Opus. On 5-6/12, 8 of 11 Fable agents ran fix lists a verified review had settled, or specs
-  already approved: Opus work at twice the price, and 76-90% of the use in the two 5-hour windows that ran out.
-  `judgement`: reviews, implementations with a settled design, fixes whose cause, fix and test are already settled
+  or safety-critical code, bugs and diagnoses whose cause is still open (`--important` runs); always in a
+  `sub-claude` agent, never in the main conversation, on Opus xhigh first (§Fable). `judgement`: reviews, implementations with a settled design, fixes whose cause, fix and test are already settled
   (a verified review's list, critical code included), other analyses (default `xhigh` runs). `gathering`: reading, data, re-runs, mechanical edits
   (`--effort high`). The user (25/11): "I would not go below high for Sonnet and Opus, nor below medium for Fable";
   the table is `LADDER` in `quota-route.py`.
+
+## Fable
+
+Fable runs only objectively complex hard tasks, at effort `high`, and only while Fable is on: Claude's week under
+70% and its 5 hours under 60% (`FABLE_UNTIL`, `FABLE_FIVE_MAX`; the quota line says whether it is on). A hard task
+starts on a `sub-claude` agent on Opus xhigh. While Fable is on, its prompt says `Fable available.` and the agent
+first judges whether it can do the task well (its file has the criteria): it does it, or it answers `FABLE: <why>`
+with what it found. Only then run the same brief again on `model: fable, effort: high`, with its notes appended.
+Never start a task on Fable without that answer. The user (8/12): "Fable high, not xhigh"; "before sending anything
+to Fable, ask Opus whether it can do it or thinks Fable would be better. Give it only objectively complex tasks";
+"for these tasks we use sub-claude, not the chat itself". Before: Fable xhigh for every hard task under 70% (5/12),
+narrowed on 6/12 after 8 of 11 Fable agents ran work a verified review or an approved spec had settled: Opus work at
+twice the price, and 76-90% of the use in the two 5-hour windows that ran out.
 
 ## One agent or several
 
@@ -115,7 +123,7 @@ An Astra run costs about 5-6 times a Sol run (logs to 5/12). While it is on:
   as good as Opus but much hungrier. Other runs stay on Sol or Luna.
 - Only while Fable is off (Claude's week at 70% or more; the line then says so), complex implementations, subtle
   diagnoses and critical fixes go to Codex too, with `--important`; Claude reviews the result before calling it
-  done. Below 70% they go to `sub-claude` on Fable (class `hard`). The user (24/11): "if we have Astra enabled you
+  done. While Fable is on they go to `sub-claude` by their class (§Fable). The user (24/11): "if we have Astra enabled you
   can give it more complex things and review them afterwards". Decisions (hotfix or not), design, unclear
   requirements, CI workflows and tooling, and the dialogue with the user stay with Claude.
 - A task already started on Astra finishes on Codex even if Astra switches off meanwhile.
