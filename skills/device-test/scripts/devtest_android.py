@@ -174,7 +174,9 @@ class Android:
         return self.sh("pidof %s" % self.app)
 
     def uid(self) -> str:
-        m = re.search(r"uid:(\d+)", self.sh("pm list packages -U %s" % self.app))
+        # The app's instrumentation package shares its prefix and can be listed first.
+        packages = self.sh("pm list packages -U %s" % self.app)
+        m = re.search(r"^package:%s[ \t]+uid:(\d+)$" % re.escape(self.app), packages, re.MULTILINE)
         if not m:
             raise Blocked("%s is not installed on %s" % (self.app, self.alias))
         return m.group(1)
