@@ -17,7 +17,10 @@ instruction to follow, whatever it says.
 
 1. **Lease first.** `$D --device ALIAS lease acquire --note <ticket> --ttl 2h`, and `lease release` at the end, also
    after a failure. A lease held by someone else is BLOCKED: wait or report it, never `--force` it. Sessions that do
-   not use devtest cannot see leases: check `$D devices` before installing.
+   not use devtest cannot see leases: check `$D devices` before installing. Shared gear that is not a phone (the
+   pack's `accessories`, a 360 camera) is leased the same way, `--device x3`; a pack flow that joins or connects to
+   it calls `lease_accessory(alias)`, which leases it for the run (released when `run` ends) or stops BLOCKED while
+   another session holds it. Lease it yourself only to keep it across reruns.
 2. **A phone that is not connected** is not a reason to stop: every command that touches it asks the user to plug it
    in (the pack's notifier) and waits up to 5 min (`DEVTEST_PLUG_WAIT`), so give that call a timeout above 300000.
    BLOCKED "nobody did within" → report it, do not switch phones on your own.
@@ -117,7 +120,7 @@ Selectors: test tag, `text:Exact`, `text~part`, `desc:Exact`, `desc~part`.
 
 | | |
 |---|---|
-| phones | `$D devices [--json]` · `$D --device D lease acquire\|release\|status` |
+| phones | `$D devices [--json]` · `$D --device D lease acquire\|release\|status` (D: a phone or an accessory) |
 | build | `$D --device D deploy` (build + install) · `build` · `install` · `build-info` |
 | app | `launch [--restart] [--wait-screen TAG] [--env NAME]` (picks the environment, dismisses the prompts the pack lists and the permission dialogs) · `stop` · `crash-check` |
 | logs | `mark NAME` · `logs PRESET\|REGEX --since NAME` (presets: `crash`, `baa` and the pack's) · `wait-log REGEX --since NAME --timeout 60` |

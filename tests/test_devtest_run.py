@@ -235,6 +235,31 @@ def test_a_two_phone_scenario_is_not_split():
     assert S.uses_pair(folder / "pair.py") and not S.uses_pair(folder / "single.py")
 
 
+def test_a_scenario_leases_a_free_accessory_and_releases_only_what_it_took_and_never_one_another_owner_holds():
+    import devtest_common as C
+    os.environ["DEVTEST_OWNER"] = "me"
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            C.lease_accessory("cam")
+            assert C.current_lease("cam")["owner"] == "me"
+            C.release_taken()
+            assert C.current_lease("cam") is None
+            C.lease_acquire("cam", "cam", "me", "1h", "runner")  # the runner's own lease outlives the run
+            C.lease_accessory("cam")
+            C.release_taken()
+            assert C.current_lease("cam")["owner"] == "me"
+            C.lease_release("cam", "cam", "me", False)
+            C.lease_acquire("cam", "cam", "other", "1h", "")
+            try:
+                C.lease_accessory("cam")
+                raise AssertionError("took an accessory another owner holds")
+            except C.Blocked:
+                pass
+            assert C.current_lease("cam")["owner"] == "other"
+    finally:
+        os.environ.pop("DEVTEST_OWNER")
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

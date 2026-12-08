@@ -55,9 +55,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 if "--worktree" in sys.argv[1:-1]:  # the project config is looked up from the worktree, before the pack loads
     os.environ["DEVTEST_WORKTREE"] = sys.argv[sys.argv.index("--worktree") + 1]
 
-from devtest_common import (DEFAULT_FOR, DEVICES, Blocked, Fail, check_lease, decode_prefs, encode_string_pref,  # noqa: E402
+from devtest_common import (ACCESSORIES, DEFAULT_FOR, DEVICES, Blocked, Fail, check_lease, decode_prefs, encode_string_pref,  # noqa: E402
                             format_prefs, grep_lines, hook, lease_acquire, lease_release, lease_status, mark_offset, need,
-                            owner, pack_dir, read_since, resolve, run, say, set_mark, short, sqlite_query, current_lease,
+                            owner, pack_dir, read_since, release_taken, resolve, run, say, set_mark, short, sqlite_query, current_lease,
                             wait_log, worktree)
 
 
@@ -121,6 +121,10 @@ def cmd_devices(_a) -> None:
         state = "wifi %s" % wifi[ident] if ident in wifi else "connected" if connected else "not connected"
         lease = current_lease(ident)
         say("%-7s %-8s %-26s %-13s %s" % (alias, platform, ident, state,
+                                          "free" if not lease else "leased by %s" % lease["owner"]))
+    for alias, ident in ACCESSORIES.items():
+        lease = current_lease(ident)
+        say("%-7s %-8s %-26s %-13s %s" % (alias, "gear", ident, "-",
                                           "free" if not lease else "leased by %s" % lease["owner"]))
     # A phone with no alias is leased by its serial: list it, or it looks free while a session holds it.
     for s in sorted(serials - {i for _, i in DEVICES.values()} - set(wifi.values())):
@@ -244,12 +248,15 @@ def dispatch(a) -> int:
         if a.action == "status":
             lease_status()
             return 0
-        _, ident, alias = resolve(a.device)
+        accessory = a.device in ACCESSORIES
+        ident, alias = (ACCESSORIES[a.device], a.device) if accessory else resolve(a.device)[1:]
         who = owner()
         if a.action == "acquire":
             lease_acquire(ident, alias, who, a.ttl, a.note)
         else:
             lease_release(ident, alias, who, a.force)
+            if accessory:
+                return 0
             dev = make_device(a.device)
             note = dev.restore_screen() if dev.platform == "android" else dev.stop_tools()
             if note:
@@ -283,6 +290,8 @@ def dispatch(a) -> int:
         except ScenarioError as e:
             print("SCENARIO ERROR: %s" % e)
             return 3
+        finally:
+            release_taken()
     if a.cmd == "new":
         import time
         import devtest_plan

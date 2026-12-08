@@ -164,6 +164,8 @@ LEASES = STATE / "leases"
 RUNS = STATE / "runs"
 # The pack's test phones. Any other adb serial or iPhone UDID works too, passed as is.
 DEVICES, NAMES = _phones()
+# Shared gear that is not a phone (a 360 camera): accessories alias -> {"id", "name"}. Leased like a phone.
+ACCESSORIES = {alias: (a["id"] if isinstance(a, dict) else a) for alias, a in (cfg("accessories") or {}).items()}
 DEFAULT_FOR = {**{platform: alias for alias, (platform, _) in reversed(list(DEVICES.items()))},
                **(cfg("default_for") or {})}
 SOURCE_ARCHIVE = cfg("source_archive_marker") or ".devtest-source-archive.json"
@@ -297,9 +299,10 @@ def lease_release(ident: str, alias: str, who: str, force: bool) -> None:
 def lease_status() -> None:
     rows = []
     # Phones with no alias are leased by their serial or UDID: list those too.
-    known = {ident for _, ident in DEVICES.values()}
+    known = {ident for _, ident in DEVICES.values()} | set(ACCESSORIES.values())
     others = sorted(p.stem for p in LEASES.glob("*.json") if p.stem not in known)
-    for alias, ident in [(a, i) for a, (_, i) in DEVICES.items()] + [("-", s) for s in others]:
+    for alias, ident in ([(a, i) for a, (_, i) in DEVICES.items()] + list(ACCESSORIES.items())
+                         + [("-", s) for s in others]):
         lease = current_lease(ident)
         if alias == "-" and not lease:
             continue
@@ -314,6 +317,30 @@ def check_lease(ident: str, alias: str) -> None:
     if lease and lease["owner"] != owner():
         raise Blocked("%s is leased by %s until %s: wait, or ask that session to release it" % (
             alias, lease["owner"], datetime.fromtimestamp(lease["expires"]).strftime("%H:%M")))
+
+
+_taken = []  # accessories this process leased, released by release_taken()
+
+
+def lease_accessory(alias: str, ttl: str = "2h") -> None:
+    """For a flow about to use a shared accessory: leases it to this run's owner, BLOCKED while another owner holds
+    it. A lease the owner already holds (the runner's own, or taken earlier in this run) is left as it is."""
+    ident = ACCESSORIES.get(alias, alias)
+    who = owner() or "devtest-%d" % os.getpid()
+    lease = current_lease(ident)
+    if lease and lease["owner"] == who:
+        return
+    lease_acquire(ident, alias, who, ttl, "taken by a scenario")
+    _taken.append((ident, alias, who))
+
+
+def release_taken() -> None:
+    """At the end of a run: releases the accessories its scenario leased, not those the runner leased itself."""
+    while _taken:
+        ident, alias, who = _taken.pop()
+        lease = current_lease(ident)
+        if lease and lease["owner"] == who:
+            lease_release(ident, alias, who, False)
 
 
 # ---------------------------------------------------------------------------------------- marks
