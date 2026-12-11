@@ -1,6 +1,6 @@
 ---
 name: sub-codex
-description: Hands a well-scoped sub-task to Codex (codex exec, gpt-6.2-sol at xhigh by default) and brings back only its final summary, so the work is paid from the Codex quota and its logs stay out of Claude's context. Use for "/sub-codex", "have Codex do it", "delegate to Codex", "run it on Codex", "fallo fare a codex", "delega a codex", "lancia su codex", and on your own for medium tasks with a clear goal and a way to check the result (well-specified app code, mechanical refactors, tests, data queries and evidence gathering). Only in the folders the user lets Codex work in (config `sub_codex.folders`; every folder without it). Not for design decisions, unclear requirements, implementing CI workflows, shell/build scripts or tooling, subtle diagnoses or critical fixes (unless the quota line sends them to Codex), or work that needs the user's input midway.
+description: Hands a well-scoped sub-task to Codex (codex exec, gpt-6.2-sol at xhigh by default) and brings back only its final summary, so the work is paid from the Codex quota and its logs stay out of Claude's context. Use for "/sub-codex", "have Codex do it", "delegate to Codex", "run it on Codex", "fallo fare a codex", "delega a codex", "lancia su codex", to send a message to a run or agent already working ("digli che…", "tell the run…"), and on your own for medium tasks with a clear goal and a way to check the result (well-specified app code, mechanical refactors, tests, data queries and evidence gathering). Only in the folders the user lets Codex work in (config `sub_codex.folders`; every folder without it). Not for design decisions, unclear requirements, implementing CI workflows, shell/build scripts or tooling, subtle diagnoses or critical fixes (unless the quota line sends them to Codex), or work that needs the user's input midway.
 ---
 
 # sub-codex
@@ -140,6 +140,8 @@ An Astra run costs about 5-6 times a Sol run (logs to 5/12). While it is on:
 
    `bash ~/.claude/skills/sub-codex/scripts/sub-codex.sh [--full] [--cd DIR] [--name NAME] --file PROMPT.md`
 
+   `--name` is also the run's address for messages (§Messages): give each run of the session its own.
+
    `settings.json` runs exactly that prefix outside Claude's sandbox: inside it, Codex fails with "Operation not
    permitted". The exclusion does not match a command holding backticks or `$(…)`, even inside quotes (five
    failures on 27/10, all with an inline prompt quoting a command in backticks): text written on the command line,
@@ -187,15 +189,44 @@ Options:
   "Follow ~/.claude/skills/sub-codex/luna-workers.md", then which steps go to Luna and which stay
   with Sol (planning, judgements, checks, the report). The gathering skills built on Codex say it in their
   instructions. Not for implementation, reviews, merges or device tests.
-- `--name`: label for the log and output files.
+- `--name`: label for the log and output files, and the run's address for `--send`; unique in the session.
 - `--file PROMPT.md "text"`: the text is appended to the file, for a fixed prompt plus its parameters (plain
   words: no backticks, no `$`).
+- `--send NAME [--file MSG.md] ["text"]`: a message to the run named NAME, or to the run whose log path is given
+  (§Messages).
+- `--inbox BASE`: the run's side, given to Codex in the fixed rules; Claude never calls it.
 
 The script adds fixed rules to every prompt: no commit, push, rebase, merge, reset or branch switch; `rg` on the
 working tree, git grep only for a commit not checked out and with `LC_ALL=C` unless it is plain `-F` without `-i`,
 at most two repo-wide searches at once, both rules copied
-into every spawned agent; final message in the config's `language`, under 25 lines. On "Selected model is at capacity" (OpenAI out of capacity, not our quota) it resumes the
+into every spawned agent; final message in the config's `language`, under 25 lines; the inbox command, to read the
+caller's messages between commands and before the final message. On "Selected model is at capacity" (OpenAI out of capacity, not our quota) it resumes the
 same session at once, then after 15, 30, 60 and 120 s; the log marks each resume.
+
+## Messages
+
+A message to a task already delegated goes to the same run or agent, never to a new one, so its context is kept:
+the user's "tell it…" / "digli che…", a hand action the user reports done, an answer to a question the run asked, a
+change of plan, a follow-up on the same task (a part of the report that is missing, a rerun after a fix, a question
+about one of its findings). A new task gets a new run. The user (11/12), after a device test where the runner on
+Codex could not be told that the camera had been tilted: "modifica /device-test / /sub-codex per poter mandare
+messaggi agli agenti".
+
+- **Codex run**: one Bash call alone, always with `run_in_background: true`, plain words as for a run (else
+  `--file MSG.md`):
+
+  `bash ~/.claude/skills/sub-codex/scripts/sub-codex.sh --send NAME "text"`
+
+  While the run works, the message is queued and the call returns at once ("message N queued"); Codex reads it
+  between commands, so during a long wait up to ~5 minutes late, and a message that arrives after its last read
+  resumes it before the run ends. A finished run is resumed with the message in its own session: the notice prints
+  what a run prints (log, tier, the final message of this turn) and is read by §After. Two running runs with the
+  same name: send to one by its log path.
+- **Claude agent** (the exit-5 handoff, `sub-claude`, `device-tester`, any Agent call): keep the id the Agent call
+  returns and send with SendMessage to it. A running agent gets it at its next step, a finished one resumes with its
+  context. The agent that did a diagnosis or a plan does its follow-up too.
+- Exit 6: the message was not sent: no run with that name, no Codex session to resume, two running runs with that
+  name, or the name went to a Claude agent (use SendMessage). Codes 2-5 mean what they mean for a run.
 
 ## After
 

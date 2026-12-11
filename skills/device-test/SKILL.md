@@ -96,14 +96,29 @@ cleanup: <what the run created and deleted, or "nothing created">
 ```
 
 Relay it to the user in their language. Open the evidence only for a FAIL whose line does not explain it. A report
-without the `cleanup` line, or with something left behind, goes back to the runner for the cleanup first. Exit codes
+without the `cleanup` line, or with something left behind, goes back to the same runner for the cleanup first, as a
+message (§Messages to the runner). Exit codes
 of `run`: 0 PASS · 1 FAIL (the app) · 2 BLOCKED (phone, tooling, lease, stale build) · 3 SCENARIO ERROR.
 
 ## Run
 
 Launch the runner once, in the background (runs often take more than five minutes), with the plan as its prompt.
 The `device-tester` agent reads `runner.md` here and the pack's `runner.md` itself. Read the verdict table when it
-ends.
+ends. Keep the runner's address: the id the Agent call returns for `device-tester`; on Codex the run's name, passed
+as `--name device-test-<ticket>` in the `sub-codex.sh` call.
+
+## Messages to the runner
+
+What the user tells the runner ("digli che…", "tell it…"), a hand action they report done, an answer to the
+runner's question: send it to the same runner, never to a new one. On Codex
+`bash ~/.claude/skills/sub-codex/scripts/sub-codex.sh --send device-test-<ticket> "text"` (`run_in_background:
+true`; plain words, else `--file MSG.md`, as a rerun plan); `device-tester`: SendMessage to its id (sub-codex §Messages).
+
+- Follow-ups of the same plan go there too: a report missing its `cleanup` line, a rerun after a fix (the rerun plan
+  is the message), a FAIL whose evidence is unclear. A new plan (another ticket or scenario) gets a new runner.
+- A scenario waiting for a hand action (plugging in, a network switch) detects it on the phone by itself: the
+  message is needed only for what the phone cannot see.
+- The runner may read the message only when its current `devtest run` call or wait returns.
 
 ## PR update
 

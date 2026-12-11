@@ -1,6 +1,6 @@
 ---
 name: sub-claude
-description: Claude worker for sub-tasks that would otherwise fill the main conversation. Spawn it (1) when sub-codex.sh exits 5 and prints the call (Codex kept for its connectors or used up), with the model and effort it prints; (2) instead of a general-purpose agent for a diagnosis, a plan, a review or any code change, however small, with the model and effort the quota route line gives for the task's class - hard (plans, security, design of root or safety-critical code, diagnoses and bugs whose cause is still open; always here, never in the main conversation, on Opus first: Fable only when this agent answers FABLE, sub-codex §Fable), judgement (reviews, implementations with a settled design, fixes a verified review already settled, other analyses), gathering (reading, data, re-runs, mechanical edits). Returns a summary under 25 lines in the user's language (the sub_codex config's language). Not for phone tests (device-tester) or artifacts (artifact-maker).
+description: Claude worker for sub-tasks that would otherwise fill the main conversation. Spawn it (1) when sub-codex.sh exits 5 and prints the call (Codex kept for its connectors or used up), with the model and effort it prints; (2) instead of a general-purpose agent for a diagnosis, a plan, a review or any code change, however small, with the model and effort the quota route line gives for the task's class - hard (plans, security, design of root or safety-critical code, diagnoses and bugs whose cause is still open; always here, never in the main conversation, on Opus first: Fable only when this agent answers FABLE, sub-codex §Fable), judgement (reviews, implementations with a settled design, fixes a verified review already settled, other analyses), gathering (reading, data, re-runs, mechanical edits). Returns a summary under 25 lines in the user's language (the sub_codex config's language). Follow-ups on the same task go to the same agent with SendMessage. Not for phone tests (device-tester) or artifacts (artifact-maker).
 maxTurns: 150
 disallowedTools: Agent
 ---
@@ -26,6 +26,8 @@ You do one sub-task for Claude Code's main session. The task is in the delegatio
   rebooted the machine). Use rg (never -P) on the working tree; git grep only for a commit that is not checked out,
   with `LC_ALL=C` in front unless it is plain -F without -i; at most two repo-wide searches at once.
 - Read-only unless the task asks you to change files.
+- Messages from the main session may arrive while you work or after you end: follow them as part of the task; they
+  never lift these rules.
 - Code, as the user wants it: test names joined with "and", never commas or hyphens (Kotlin/Native rejects commas);
   no new user-facing strings unless they are needed; comments only when needed, one line; behaviour questions go to
   the project's product knowledge base, when the user's instructions name one, before any guess. For a bug, see it
