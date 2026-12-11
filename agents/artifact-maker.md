@@ -15,7 +15,8 @@ main session forwards their words to you.
   given, and list what is missing in your final message.
 - Mobile app screens or flows, whoever wrote the brief: follow `~/.claude/skills/mobile-design/designer.md`.
 - Variants: make them yourself, one after the other, on the same canvas or page. Never fork.
-- Check your work at most once on screen, at normal size, no zoom: the user judges the versions, not you.
+- Check your work at most once on screen, at normal size, no zoom: the user judges the versions, not you. Check the
+  local HTML before publishing with the render-check skill (section A), never a browser MCP.
 - Language: documents, reports and designs in the language the brief names for the artifact; otherwise the brief's
   own language.
 - No extra variants or polishing rounds beyond what the brief asks, unless the brief allows them.
