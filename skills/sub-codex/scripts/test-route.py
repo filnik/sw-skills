@@ -102,7 +102,7 @@ for name, claude_spare, claude, expected in [
     got = qr.claude_band(claude and {**claude, "reset": now + 86400}, now)
     print(f"{'ok  ' if got == expected else 'FAIL'} {name}")
     fail |= got != expected
-# How many agents in parallel: Claude 3/2/1 per band; Codex 3 under 70%, 2 above it within budget, 1 over budget.
+# How many agents in parallel: Claude 3/2/1 per band; Codex 10 under 70%, 2 above it within budget, 1 over budget.
 for name, got, expected in [
     ("Claude ample: 10 in parallel", qr.CLAUDE_PARALLEL["ample"], 10),
     ("Claude normal: 2 in parallel", qr.CLAUDE_PARALLEL["normal"], 2),
@@ -111,7 +111,7 @@ for name, got, expected in [
     print(f"{'ok  ' if got == expected else 'FAIL'} {name}")
     fail |= got != expected
 for name, codex_used, codex_spare, expected in [
-    ("Codex 40%: 3 runs in parallel", 40, -30, 3),
+    ("Codex 40%: 10 runs in parallel", 40, -30, 10),
     ("Codex 75% within budget: 2 runs", 75, 5, 2),
     ("Codex 75% over budget: 1 run", 75, -20, 1),
 ]:

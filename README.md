@@ -24,7 +24,7 @@ reading the history, checking production crashes, and knowing where you are.
 | `/dev:disk-cleanup` | Finds regenerable build output in idle projects, stale Xcode and Gradle data and caches, shows a numbered report, deletes only what you pick after re-checking each item. | what you pick |
 | `/dev:memguard` | Installs a background guard that kills a command started by Claude Code or Codex when its memory explodes (20 GB and still growing fast, or 30 GB), before the Mac freezes; tells you what it killed. macOS. | a LaunchAgent, on install |
 | `/dev:device-test` | Tests your app on real phones (Android via adb, iPhone via WebDriverAgent): a scenario runs whole in one call, one line per step, one verdict. Claude writes the plan, the `device-tester` agent runs it, and Claude then writes the results into the PR and ticks the phones tested. | a pack under `skills/device-test/packs/` |
-| `/dev:pr-review` | Reviews a PR end to end through parallel Codex runs: the ticket's requirements and the fit with the app's flow, test coverage, bugs and missed reuse, and the ticket's checks on real phones. Claude writes the brief, verifies every finding against the code and reports one table. | small fixes on your own PR; a pending review on a colleague's, on your ok |
+| `/dev:review-codex` | Reviews your current change or a PR (yours or a colleague's) through parallel Codex runs, or, with `plan`, an OpenSpec change before any code is written (against its ticket, the code and the repo's rules, with findings a workflow tool can record): adherence to the ticket and to the scope changes decided in the chat, fit with the app's flow, bugs, leaks, security, performance and missed reuse, test coverage, analytics events (wrong, in excess or missing) when the change touches them, and the ticket's checks on real phones. Claude writes the brief, verifies every finding against the code and reports one table, with the ticket or PR text to update when it lags behind. | small fixes on your own work; ticket and PR text, or a pending review on a colleague's PR, on your ok |
 | `/dev:tested` | Says whether the current PR was tested on the real phones: which check passed on which phone and build, the phones still missing, and whether it needs one phone, two at once or both Android and iOS. Reads the `device-test` ledger and the conversation. | nothing |
 | `/dev:sub-codex` | Hands a well-scoped sub-task to the Codex CLI (`codex exec`) and brings back only its final summary, so the work is paid from the Codex quota. A prompt hook routes medium tasks between Codex and Claude agents by each side's weekly usage. | what the task asks, never git |
 | `/dev:mobile-design` | Designs mobile screens and flows as a claude.ai Design canvas, laid out the same way every time: Codex writes the brief from the request and the app's code, `artifact-maker` draws on the project's design system with shared mobile rules (platform conventions, states, worst-case data, variants), Codex reviews the artboards and, on request, writes the handoff spec for the code. Rules adapted from Impeccable, Emil Kowalski's skills and Fusengine (see its `NOTICE.md`). | a private canvas |
@@ -37,8 +37,8 @@ And three agents, which the skills spawn (`dev:<name>` once the plugin is instal
 | `sub-claude` | A Claude worker for sub-tasks that would fill the main conversation (diagnoses, plans, reviews, larger implementations), and for the tasks `sub-codex` hands back to Claude when Codex is kept in reserve or used up. Returns a summary under 25 lines. |
 | `artifact-maker` | Makes and updates one claude.ai Artifact (design mockups, report pages, dashboards, whiteboards) in its own context and returns the URL and at most 5 lines; feedback goes to the same agent, which republishes on the same URL. |
 
-`pr-review` runs its analysis on the Codex CLI through `sub-codex`; it and `tested` need a `device-test` pack for
-the phone part. What belongs to one project (its tracker, knowledge base, checkouts and rule files, who runs the phone
+`review-codex` runs its analysis on the Codex CLI through `sub-codex`; `review-codex` and `tested` need a
+`device-test` pack for the phone part. What belongs to one project (its tracker, knowledge base, checkouts and rule files, who runs the phone
 tests, the words of the reports) comes from that project's config and playbook, not from the skills.
 
 You don't have to type the commands: "pick the next bug", "open an issue for this", "search online how to…",
@@ -99,9 +99,9 @@ ln -s "$repo/agents/<name>.md" ~/.claude/agents/<name>.md
 A linked skill keeps its bare name, `/<name>` (and the agent `<name>`). The plugin install namespaces them instead,
 as `/dev:<name>` and `dev:<name>`; with both you get both.
 
-`pr-review`, `tested`, `sub-codex` and `mobile-design` call their scripts, and each other, through `~/.claude/skills/<name>/…`
+`review-codex`, `tested`, `sub-codex` and `mobile-design` call their scripts, and each other, through `~/.claude/skills/<name>/…`
 paths, so they need the link (or a copy) there. What they need outside the repo (settings lines, a hook, a
-statusline file, a device-test pack) and how to recreate it is in "Setting up sub-codex" and "What pr-review and
+statusline file, a device-test pack) and how to recreate it is in "Setting up sub-codex" and "What review-codex and
 tested need outside the repo" below.
 
 ## Config
@@ -119,7 +119,7 @@ config adds to one kept in a folder above it instead of hiding it. Every key is 
               "copilot": {"request": true, "auto_review_bases": ["main"]}},
   "disk_cleanup": {"pools": [{"root": "~/work", "checkouts": ["app-[0-9]*"]}], "defaults": {"derived_days": 2}},
   "device_test": {"pack": "myapp"},
-  "pr_review": {"knowledge_base": "~/work/product-docs"},
+  "review_codex": {"knowledge_base": "~/work/product-docs"},
   "tested": {"phones": ["pixel", "iphone"]}
 }
 ```
@@ -128,10 +128,10 @@ config adds to one kept in a folder above it instead of hiding it. Every key is 
   talk to you in your own language.
 - `playbook`: a Markdown file with your own procedures, one section per skill, relative to the folder that holds
   `.claude/`. Each skill that takes project rules (babysit, ci-why, commit-push, crashes, device-test, disk-cleanup,
-  my-prs, pick, pr-review, tested) prints only its own section with `python3 shared/project_config.py section
+  my-prs, pick, review-codex, tested) prints only its own section with `python3 shared/project_config.py section
   <skill>`, so a long playbook costs each skill only its part; where the section and the skill both speak, the
   section wins.
-- One block per skill: `clickup` (pick, ticket), `babysit`, `disk_cleanup`, `device_test`, `pr_review`, `tested`.
+- One block per skill: `clickup` (pick, ticket), `babysit`, `disk_cleanup`, `device_test`, `review_codex`, `tested`.
   Each skill's SKILL.md lists its keys.
 - `~/.claude/config/project.json` is the config of your home folder, so it applies everywhere: the place for your
   own settings that do not belong to one project, such as `sub_codex` (see "Setting up sub-codex"), which is read
@@ -375,23 +375,23 @@ both. Set your own.
 python3 skills/sub-codex/scripts/test-route.py && python3 skills/sub-codex/scripts/test-astra.py && bash skills/sub-codex/scripts/test-folders.sh && python3 skills/sub-codex/scripts/test-fast-watch.py
 ```
 
-## What pr-review and tested need outside the repo
+## What review-codex and tested need outside the repo
 
 Both skills are instructions plus, for `tested`, one script. What they call lives outside their folders:
 
 1. **The skill links.** The SKILL.md files call `~/.claude/skills/<name>/…` (the Codex instructions, `sub-codex.sh`,
-   `devtest.py`, `tested.py`), and Codex reads `~/.claude/skills/pr-review/codex/*.md` by that path. With the plugin
+   `devtest.py`, `tested.py`), and Codex reads `~/.claude/skills/review-codex/codex/*.md` by that path. With the plugin
    installed, link them too; from a clone, the links are the install:
 
        repo=~/path/to/sw-skills
-       for s in pr-review tested sub-codex device-test mobile-design; do ln -s "$repo/skills/$s" ~/.claude/skills/$s; done
+       for s in review-codex tested sub-codex device-test mobile-design; do ln -s "$repo/skills/$s" ~/.claude/skills/$s; done
        ln -s "$repo/agents/device-tester.md" ~/.claude/agents/device-tester.md
 
-   `pr-review` reads ClickUp tickets through `pick`'s script as `<skill dir>/../pick/scripts/clickup.py`; a link
+   `review-codex` reads ClickUp tickets through `pick`'s script as `<skill dir>/../pick/scripts/clickup.py`; a link
    resolves `..` inside the clone, so `pick` needs no link of its own.
 
 2. **A device-test pack.** `tested` maps the ledger's serials to the pack's phone aliases, reads each scenario's
-   checks from the pack's `scenarios/`, and lists the phones with no run; `pr-review`'s device stream picks the
+   checks from the pack's `scenarios/`, and lists the phones with no run; `review-codex`'s device stream picks the
    pack's default phones. The smallest pack that serves both:
 
        skills/device-test/packs/myapp/pack.json
@@ -420,7 +420,7 @@ Both skills are instructions plus, for `tested`, one script. What they call live
 
    `tested.py` needs neither: it only reads git and the ledger, inside the sandbox.
 
-5. **Codex.** `pr-review` starts its three analysis streams with
+5. **Codex.** `review-codex` starts its analysis streams with
    `bash ~/.claude/skills/sub-codex/scripts/sub-codex.sh --full …` (`--full`: `gh` needs the keychain and the
    reports land in Claude's scratchpad). That needs the Codex CLI logged in and sub-codex's own settings lines:
    see "Setting up sub-codex" above. With no Codex, a failed stream is reported and Claude offers to do that part itself.
@@ -430,16 +430,16 @@ Both skills are instructions plus, for `tested`, one script. What they call live
 6. **The project's config and playbook** (all optional):
 
        {"playbook": ".claude/config/playbook.md",
-        "pr_review": {"knowledge_base": "~/work/product-docs"},
+        "review_codex": {"knowledge_base": "~/work/product-docs"},
         "tested": {"phones": ["pixel", "iphone"],
                    "paths": {"android": ["^legacy-app/"], "ios": ["^iosApp/"], "off": ["^screenshots/"]}}}
 
-   - `pr_review.knowledge_base`: the folder that holds the intended behaviour; its own
+   - `review_codex.knowledge_base`: the folder that holds the intended behaviour; its own
      `.claude/config/project.json` `knowledge_base` block (`root`, `index`) names the file to start from.
    - `tested.phones`: the phones `/tested` reports, in column order (default: the pack's).
    - `tested.paths`: per bucket (`off`, `both`, `android`, `ios`, `build`), regexes for your own folders, added to
      the Kotlin Multiplatform defaults.
-   - The playbook's `## pr-review` section: the tracker and how to read a ticket, the default repo and where the
+   - The playbook's `## review-codex` section: the tracker and how to read a ticket, the default repo and where the
      checkouts are, the rule files for the risks, the device stream's runner and phones, the report's words in your
      language. Its `## tested` section: the answer's words and columns. Its `## device-test` section: the runner.
 
@@ -499,7 +499,8 @@ skills/device-test/scripts/devtest*.py     the phone test runner: drivers, scena
 skills/device-test/packs/<name>/           your app's pack: config, flows, scenarios (local, gitignored)
 skills/disk-cleanup/scripts/disk_cleanup.py  scan, numbered plan, re-checked deletion (Python, stdlib only)
 skills/memguard/scripts/memguard.py        the memory guard (Python, stdlib only); install.sh runs it as a LaunchAgent
-skills/pr-review/codex/*.md                the instructions of pr-review's Codex streams
+skills/review-codex/codex/*.md             the instructions of review-codex's Codex streams
+skills/review-codex/scripts/plan_review.py  the plan review's run, its checks and its report (Python, stdlib only)
 skills/tested/scripts/tested.py            what of a PR the device-test ledger shows as tested (Python, stdlib only)
 skills/sub-codex/scripts/sub-codex.sh      runs codex exec, or hands the task to a Claude agent (bash)
 skills/sub-codex/scripts/quota-route.py    the Codex or Claude route and the tier, from both weekly quotas (Python, stdlib only)

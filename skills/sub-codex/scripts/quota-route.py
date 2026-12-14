@@ -236,11 +236,11 @@ def pick(kind, claude, now):
 
 
 def codex_parallel(w, now):
-    """Codex runs in parallel: 3 under 70%, 2 above it but within budget (or usage unreadable), 1 over budget."""
+    """Codex runs in parallel: 10 under 70%, 2 above it but within budget (or usage unreadable), 1 over budget."""
     if not w:
         return 2
     if w["used"] < FAST_ALWAYS:
-        return 3
+        return 10
     return 2 if fast_tier(w, now) else 1
 
 

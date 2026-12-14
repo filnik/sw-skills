@@ -48,7 +48,7 @@ margin (week at most 60% used, 5h window under 50%), it routes to `claude`: Code
 (`codex_only`). The user (25/11): "better to run out of Codex before Claude… if Codex gets too strained, let's send
 as much as we can to Claude".
 
-- `codex`: delegate as below, and so do the skills built on Codex (`/pr-review`, `/device-test`, and those the
+- `codex`: delegate as below, and so do the skills built on Codex (`/review-codex`, `/device-test`, and those the
   config's `skills` names). On the slower tier only an urgent task may go to Claude instead; if unsure it is urgent,
   ask the user.
 - `claude` in the allowed folders (Codex in reserve or used up): use this skill and the skills built on it as usual.
@@ -95,7 +95,8 @@ many tokens you have, without waste, and balancing model and effort to the task"
 - **How many at most:** from the quota line. The ceiling is not a target: the user (6/12) keeps 10 "as long as
   it makes sense", so the count comes from the rule above.
   - Claude agents: 10 when the quota is ample, 2 when normal, 1 when tight (`CLAUDE_PARALLEL`).
-  - Codex runs: 3 below 70% of its week, 2 above it but within budget, 1 when over budget (`codex_parallel`).
+  - Codex runs: 10 below 70% of its week, 2 above it but within budget, 1 when over budget (`codex_parallel`).
+    The user (14/12) removed the old limit of 3.
 - **Model and effort per part, not per task.** The gathering parts go on `gathering` (Sonnet high, or Luna on
   Codex), the reasoning on `judgement`, the hard part on `hard`. Splitting by class keeps the mechanical parts off
   the expensive model.
