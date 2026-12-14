@@ -351,8 +351,8 @@ call still lands in the sandbox, the script stops before Codex starts and exits 
 - Installed: the script prefers the Codex app's daemon binary (`~/.codex/packages/app-server-daemon/current/bin/codex`,
   which updates itself) and falls back to `codex` on `PATH`.
 - Logged in (`codex login`), on a plan that has the models the script names: `gpt-6.2-sol` (default),
-  `gpt-6.2-astra` (`--important` while Astra is on), `gpt-6-luna` (mechanical runs and Luna workers), and the fast
-  service tier. Change the names in `sub-codex.sh` when yours differ.
+  `gpt-6.3-astra`, or `gpt-6.2-astra` until Codex lists it (`--important` while Astra is on), `gpt-6-luna`
+  (mechanical runs and Luna workers), and the fast service tier. Change the names in `sub-codex.sh` when yours differ.
 - Codex's usage: Codex writes every session to `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`. `quota-route.py`
   reads the last `rate_limits` entry of the newest five files (`payload.rate_limits`, the window with
   `window_minutes` 10080, its `used_percent` and `resets_at`). Nothing to set up; until Codex has run once the usage

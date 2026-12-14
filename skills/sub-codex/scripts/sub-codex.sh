@@ -270,7 +270,10 @@ sandbox_probe
 # tier and Astra decided by quota-route.py on Codex's weekly usage and the spare at the reset; default and Sol if unreadable
 read -r weekly tier astra < <(python3 "$here/quota-route.py" --codex-tier 2>/dev/null)
 [ "$fast" = auto ] && { [ "$tier" = fast ] && fast=yes || fast=no; }
-[ "$important" = yes ] && [ "$astra" = astra ] && [ "$model_set" = no ] && model=gpt-6.2-astra
+# the newest Astra once Codex's catalog lists it for this account: 6.3 costs the same per token as 6.2 (11/12/2026)
+grep -q '"slug": *"gpt-6.3-astra"' "${CODEX_HOME:-$HOME/.codex}/models_cache.json" 2>/dev/null \
+  && astra_model=gpt-6.3-astra || astra_model=gpt-6.2-astra
+[ "$important" = yes ] && [ "$astra" = astra ] && [ "$model_set" = no ] && model=$astra_model
 [ "$fast" = yes ] && extra+=(-c service_tier=fast)
 # Codex passes only basic variables to commands: keep the iTerm tab id for the notification tools that need it
 [ -n "${ITERM_SESSION_ID:-}" ] && extra+=(-c "shell_environment_policy.set.ITERM_SESSION_ID=\"$ITERM_SESSION_ID\"")

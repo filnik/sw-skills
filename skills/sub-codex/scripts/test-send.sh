@@ -109,4 +109,14 @@ o=$(bash "$here/sub-codex.sh" --inbox "$base")
 check "seen not writable: every message with a note" \
   "$(printf '%s\n' "$o" | grep -c -e 'could not record' -e '^--- message')" 3
 chmod u+w "$base.seen"
+
+# --important while Astra is on (a fresh week at 1%): 6.3 once Codex's catalog lists it, 6.2 until then
+ah="$tmp/astra-home"; mkdir -p "$ah/.codex/sessions/2026/12/11"
+printf '{"payload":{"rate_limits":{"primary":{"window_minutes":10080,"used_percent":1,"resets_at":%s}}}}\n' \
+  $(($(date +%s) + 518400)) > "$ah/.codex/sessions/2026/12/11/rollout-a.jsonl"
+astra_tier() { HOME="$ah" FAKE_ID=$1 bash "$here/sub-codex.sh" --cd "$tmp/work" --name "$1" --important "x" | sed -n 2p; }
+echo '{"models":[{"slug": "gpt-6.2-astra"}]}' > "$ah/.codex/models_cache.json"
+check "important on Astra: 6.2 while the catalog lacks 6.3" "$(astra_tier a62 | grep -c ' gpt-6.2-astra ')" 1
+echo '{"models":[{"slug": "gpt-6.2-astra"},{"slug": "gpt-6.3-astra"}]}' > "$ah/.codex/models_cache.json"
+check "important on Astra: 6.3 once the catalog lists it" "$(astra_tier a63 | grep -c ' gpt-6.3-astra ')" 1
 exit $fail

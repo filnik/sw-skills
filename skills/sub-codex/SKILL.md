@@ -118,10 +118,11 @@ diagnoses and critical fixes (below).
 Any day of the week, while Codex is under 95% and the quota it would leave unused at this pace (the spare) is at
 least 5 points, the quota line says "Astra is on". The script checks it again at every run, so it switches itself off
 as the Astra runs use up that spare. The user (5/12): Astra used more aggressively than in the last 3 days only.
-An Astra run costs about 5-6 times a Sol run (logs to 5/12). While it is on:
+An Astra run costs about 5-6 times a Sol run (logs to 5/12, on 6.2). While it is on:
 
-- Pass `--important` to implementations, code reviews and merge-conflict runs: they run on `gpt-6.2-astra`, about
-  as good as Opus but much hungrier. Other runs stay on Sol or Luna.
+- Pass `--important` to implementations, code reviews and merge-conflict runs: they run on `gpt-6.3-astra` once
+  Codex's model catalog lists it for the account (same price per token as 6.2; rolling out from 11/12), on
+  `gpt-6.2-astra` until then. About as good as Opus but much hungrier. Other runs stay on Sol or Luna.
 - Only while Fable is off (Claude's week at 70% or more; the line then says so), complex implementations, subtle
   diagnoses and critical fixes go to Codex too, with `--important`; Claude reviews the result before calling it
   done. While Fable is on they go to `sub-claude` by their class (§Fable). The user (24/11): "if we have Astra enabled you
@@ -179,8 +180,9 @@ Options:
   there. Log and state in `~/.cache/codex-fast-watch/`; `--dry` prints the measurements without notifying.
 - `--needs-codex`: the run uses a connector only Codex has (`codex_only`) or the user insists on Codex: it stays on
   Codex while Codex is in reserve.
-- `--important`: an implementation, code review or merge-conflict run. On `gpt-6.2-astra` while Astra is on (§Astra),
-  on Sol otherwise; an explicit `--model` wins. Run it in the background: Astra's duration is not measured yet.
+- `--important`: an implementation, code review or merge-conflict run. While Astra is on (§Astra) on `gpt-6.3-astra`
+  once Codex's catalog lists it (`models_cache.json`), on `gpt-6.2-astra` until then; on Sol otherwise; an explicit
+  `--model` wins. Run it in the background: Astra's duration is not measured yet.
 - `--model`, `--effort`: default `gpt-6.2-sol`, `xhigh`.
   Effort floor: `high`; `medium` only for truly trivial steps, never `low`.
   Keep `xhigh` where reasoning really matters; callers set `--effort high` for ordinary bounded work.
