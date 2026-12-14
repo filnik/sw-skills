@@ -344,11 +344,14 @@ def entitlements(top: Path, profile: dict) -> tuple:
             kept[k] = sub(v)
         else:
             dropped.append(k)
+    own = app_identifier()
+    # The project's groups (Intune, MSAL) stay: the team profile allows TEAM.*.
+    groups = [own] + [g for g in kept.get("keychain-access-groups", []) if g != own]
     kept.update({
-        "application-identifier": app_identifier(),
+        "application-identifier": own,
         "com.apple.developer.team-identifier": team,
         "get-task-allow": True,
-        "keychain-access-groups": [app_identifier()],
+        "keychain-access-groups": groups,
     })
     return kept, dropped
 
