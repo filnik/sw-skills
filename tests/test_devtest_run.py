@@ -7,8 +7,10 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
+from unittest import mock
 
 os.environ["DEVTEST_HOME"] = tempfile.mkdtemp()
 os.environ["DEVTEST_PACK"] = "none"
@@ -16,8 +18,10 @@ os.environ["DEVTEST_WORKTREE"] = tempfile.mkdtemp()
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "device-test" / "scripts"))
 
 import devtest_android as A  # noqa: E402
+import devtest_common as C  # noqa: E402
 import devtest_plan as P  # noqa: E402
 import devtest_scenario as S  # noqa: E402
+import devtest_suite as Su  # noqa: E402
 
 
 class FakePhone:
@@ -236,7 +240,6 @@ def test_a_two_phone_scenario_is_not_split():
 
 
 def test_a_scenario_leases_a_free_accessory_and_releases_only_what_it_took_and_never_one_another_owner_holds():
-    import devtest_common as C
     os.environ["DEVTEST_OWNER"] = "me"
     try:
         with contextlib.redirect_stdout(io.StringIO()):
@@ -258,6 +261,146 @@ def test_a_scenario_leases_a_free_accessory_and_releases_only_what_it_took_and_n
             assert C.current_lease("cam")["owner"] == "other"
     finally:
         os.environ.pop("DEVTEST_OWNER")
+
+
+# ------------------------------------------------------------------------------------------------ suites
+
+PHONES = {"a1": ("android", "SERIAL1"), "a2": ("android", "SERIAL2"), "i1": ("ios", "UDID1"), "i2": ("ios", "UDID2")}
+
+
+class Suite:
+    """A suite in folders of its own, with a child `devtest run` that gives each (scenario, phone) its verdict: PASS
+    unless told otherwise, None for a child that stops before it has one, a negative number for a killed one, an
+    exception for one that never started."""
+
+    def __init__(self, tiers, verdicts=None, together=0, extra="", scenarios=None):
+        self.home, self.verdicts, self.ran = Path(tempfile.mkdtemp()), verdicts or {}, []
+        (self.home / "demo.py").write_text("TIERS = %r\n%s" % (tiers, extra))
+        for name, body in (scenarios or {}).items():
+            (self.home / ("%s.py" % name)).write_text(body)
+        self.gate = threading.Barrier(together) if together else None
+        self.ledger = self.home / "ledger.jsonl"
+
+    def child(self, cmd, out):
+        phone, scenario = cmd[cmd.index("--device") + 1], Path(cmd[-1]).stem
+        self.ran.append((scenario, phone))
+        if self.gate:
+            self.gate.wait(5)
+        verdict = self.verdicts.get((scenario, phone), "PASS")
+        if isinstance(verdict, Exception):
+            raise verdict
+        if not isinstance(verdict, str):
+            out.write_text("BLOCKED: %s is not connected\n" % phone)
+            return verdict or 2
+        out.write_text("VERDICT %s %s\n" % (phone, verdict))
+        with mock.patch.object(S, "LEDGER", self.ledger):
+            S.record({"at": "2026-01-01T10:00:00", "scenario": scenario, "phone": phone, "platform": PHONES[phone][0],
+                      "build": "unknown", "verdict": verdict, "criteria": {"AC1": verdict}})
+        return {"PASS": 0, "FAIL": 1, "BLOCKED": 2}[verdict]
+
+    def call(self, fn, *args):
+        out = io.StringIO()
+        with mock.patch.multiple(Su, SUITES=self.home, SCENARIOS=self.home, RUNS=self.home / "runs", LEDGER=self.ledger,
+                                 _run_one=self.child), mock.patch.object(S, "RUNS", self.home / "runs"), \
+                mock.patch.dict(C.DEVICES, PHONES), contextlib.redirect_stdout(out):
+            code = fn("demo", *args)
+        return code, out.getvalue()
+
+    def run(self, *phones, tiers=None):
+        return self.call(Su.run, list(phones), Path(tempfile.gettempdir()), "me", tiers)
+
+    def report(self):
+        return self.call(Su.report, Path(tempfile.gettempdir()), "unknown")[1]
+
+
+def cells(suite, scenario):
+    """{phone: cell} of one scenario in the report."""
+    text = suite.report().splitlines()
+    head = text[1].split()
+    row = next(l for l in text if l.startswith(scenario + " "))
+    return {p: row[19 + 23 * i:][:22].strip() for i, p in enumerate(head)}
+
+
+BOTH = (("vital", (("save", "android ios"),)),)
+
+
+def test_a_suite_runs_every_phone_of_one_platform_side_by_side_and_reports_each():
+    for one, two in (("i1", "i2"), ("a1", "a2")):
+        suite = Suite(BOTH, together=2)
+        code, text = suite.run(one, two)
+        assert sorted(suite.ran) == [("save", one), ("save", two)], suite.ran
+        assert code == 0 and all("save · %s · VERDICT %s PASS" % (p, p) in text for p in (one, two)), text
+        assert cells(suite, "save") == {one: "PASS 1/1", two: "PASS 1/1"}
+
+
+def test_a_suite_is_red_when_one_of_two_phones_of_a_platform_fails_whichever_comes_first():
+    for bad in ("i1", "i2"):
+        suite = Suite(BOTH, {("save", bad): "FAIL"})
+        assert suite.run("i1", "i2")[0] == 1, bad
+        assert cells(suite, "save") == {"i1": "PASS 1/1", "i2": "PASS 1/1", bad: "FAIL 0/1"}
+
+
+def test_a_failure_on_one_of_two_phones_stops_the_suite_after_the_tier_and_the_report_says_what_did_not_run():
+    tiers = BOTH + (("data", (("sync", "android ios"),)),)
+    suite = Suite(tiers, {("save", "i1"): "FAIL"}, extra='STOP_AFTER = ("vital",)\n')
+    code, text = suite.run("i1", "i2")
+    assert code == 1 and "stopped after tier vital" in text and len(suite.ran) == 2, text
+    assert cells(suite, "sync") == {"i1": "NOT RUN", "i2": "NOT RUN"}
+
+
+def test_a_phone_that_left_no_verdict_or_was_killed_makes_the_suite_blocked_and_shows_as_not_run():
+    for gone in (None, -9, OSError("no space")):
+        suite = Suite(BOTH, {("save", "i1"): gone})
+        assert suite.run("i1", "i2")[0] == 2, gone
+        assert cells(suite, "save") == {"i1": "NOT RUN", "i2": "PASS 1/1"}
+        assert "save i1 NOT RUN" in suite.report()
+
+
+def test_a_suite_with_one_phone_per_platform_runs_each_platform_s_scenarios_and_then_the_pair_on_android():
+    tiers = (("vital", (("save", "android ios"), ("camera", "ios"), ("together", "pair"))),)
+    suite = Suite(tiers)
+    code, text = suite.run("a1", "i1")
+    assert code == 0 and suite.ran[-1] == ("together", "a1"), text
+    assert sorted(suite.ran) == [("camera", "i1"), ("save", "a1"), ("save", "i1"), ("together", "a1")], suite.ran
+    assert cells(suite, "camera") == {"a1": "-", "i1": "PASS 1/1"}
+    alone = Suite(tiers)
+    code, text = alone.run("i1")
+    assert code == 0 and "together · skipped: needs an Android phone and an iPhone" in text, text
+    pair_only = Suite((("pairs", (("together", "pair"),)),))
+    assert "nothing to run" not in pair_only.run("a1", "i1")[1] and pair_only.ran == [("together", "a1")]
+
+
+def test_a_suite_with_a_two_phone_scenario_refuses_two_phones_of_a_platform_before_anything_runs():
+    tiers = BOTH + (("pairs", (("together", "pair"),)),)
+    suite = Suite(tiers)
+    try:
+        suite.run("a1", "i1", "i2")
+        raise AssertionError("ran %s" % suite.ran)
+    except C.Blocked as e:
+        assert "together" in str(e) and "2 ios phones (i1, i2)" in str(e), e
+    assert suite.ran == []
+    assert suite.run("a1", "i1", "i2", tiers=["vital"])[0] == 0 and len(suite.ran) == 3
+    hidden = Suite(BOTH, scenarios={"save": "other = pair.colleague(d)\n"})
+    try:
+        hidden.run("i1", "i2")
+        raise AssertionError("ran %s" % hidden.ran)
+    except C.Blocked as e:
+        assert "save" in str(e), e
+
+
+def test_a_phone_named_twice_runs_once_and_one_with_no_scenario_is_said():
+    suite = Suite((("vital", (("save", "ios"),)),))
+    code, text = suite.run("i1", "UDID1", "a1")
+    assert code == 0 and suite.ran == [("save", "i1")], suite.ran
+    assert "a1 · nothing to run" in text, text
+
+
+def test_the_report_of_a_suite_run_before_suite_json_still_reads_the_ledger():
+    suite = Suite(BOTH, {("save", "i1"): "FAIL"})
+    suite.run("i1", "i2")
+    for p in suite.home.glob("runs/*/suite.json"):
+        p.unlink()
+    assert cells(suite, "save")["i2"] == "PASS 1/1"
 
 
 if __name__ == "__main__":

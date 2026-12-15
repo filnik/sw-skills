@@ -5,9 +5,11 @@
 
 A manifest (the pack's suites/<name>.py) holds TIERS = ((tier, ((scenario, "android ios" | "android" | "ios" | "pair"), ...)),
 ...), STOP_AFTER (tiers whose app FAIL stops the suite) and KNOWN ({(scenario, criterion): why}). In a tier the
-single-phone scenarios run in parallel, one queue per phone; "pair" scenarios run after them with the Android
-phone as `d` and the other as its colleague. Every verdict lands in the state folder's ledger.jsonl (devtest run
-writes it), so a criterion run in parts (`run --only`) adds up in the report.
+single-phone scenarios run in parallel, one queue per phone, on every phone of their platform; "pair" scenarios run
+after them with the Android phone as `d` and the other as its colleague, so they take one phone per platform: with
+more the suite is BLOCKED before it starts. Every verdict lands in the state folder's ledger.jsonl (devtest run
+writes it), so a criterion run in parts (`run --only`) adds up in the report. What each phone was asked to run goes
+in the run folder's suite.json: the report shows what left no verdict as NOT RUN.
 """
 
 from __future__ import annotations
@@ -21,8 +23,8 @@ import threading
 import time
 from pathlib import Path
 
-from devtest_common import RUNS, Blocked, check_lease, pack_apps, pack_dir, resolve, say
-from devtest_scenario import LEDGER, build_id
+from devtest_common import RUNS, Blocked, check_lease, load_json, pack_apps, pack_dir, resolve, save_json, say
+from devtest_scenario import LEDGER, build_id, claim_run_dir, uses_pair
 
 HERE = Path(__file__).resolve().parent
 SUITES = pack_dir("suites")
@@ -47,18 +49,66 @@ def _run_one(cmd: list, out: Path) -> int:
         return subprocess.call(cmd, stdout=f, stderr=subprocess.STDOUT)
 
 
+def phone_queues(items, by_platform: dict) -> dict:
+    """{phone: its single-phone scenarios of a tier, in order}."""
+    queues = {}
+    for scenario, where in items:
+        for platform in where.split():
+            for phone in by_platform.get(platform, ()):
+                queues.setdefault(phone, []).append(scenario)
+    return queues
+
+
+def pair_scenarios(items) -> list:
+    return [s for s, where in items if "pair" in where.split()]
+
+
+def check_pairs(chosen, by_platform: dict) -> None:
+    """BLOCKED when a two-phone scenario would have to pick its phones among several of one platform."""
+    many = {platform: phones for platform, phones in by_platform.items() if len(phones) > 1}
+    two_phone = []
+    for scenario, where in (item for _, items in chosen for item in items if many):
+        path = SCENARIOS / ("%s.py" % scenario)
+        if "pair" in where.split():
+            ambiguous = len(by_platform) > 1
+        else:  # two phones running it at once would each drive the other as its colleague
+            ambiguous = set(where.split()) & set(many) and path.exists() and uses_pair(path)
+        if ambiguous:
+            two_phone.append(scenario)
+    if two_phone:
+        raise Blocked("two-phone scenarios (%s) take one phone per platform, but --phones names %s: pass one of each, "
+                      "and run the others on the tiers without them (--tiers)" % (", ".join(two_phone), " and ".join(
+                          "%d %s phones (%s)" % (len(v), k, ", ".join(v)) for k, v in many.items())))
+
+
 def run(name: str, phones: list, top: Path, owner: str, tiers=None) -> int:
     suite = load(name)
-    by_platform = {}
+    by_platform, idents = {}, set()
     for p in phones:
         platform, ident, alias = resolve(p)
         check_lease(ident, alias)
-        by_platform[platform] = alias
-    out_dir = RUNS / ("%s-suite-%s" % (time.strftime("%Y%m%d-%H%M%S"), name))
-    out_dir.mkdir(parents=True, exist_ok=True)
+        if ident not in idents:  # an alias and its serial are one phone
+            idents.add(ident)
+            by_platform.setdefault(platform, []).append(alias)
+    chosen = [(tier, items) for tier, items in suite.TIERS if not tiers or tier in tiers]
+    check_pairs(chosen, by_platform)
+    can_pair = len(by_platform) > 1 and "android" in by_platform
+    asked = {alias: [] for aliases in by_platform.values() for alias in aliases}
+    colleagues = []
+    for _, items in chosen:
+        for phone, names in phone_queues(items, by_platform).items():
+            asked[phone] += names
+        if can_pair and pair_scenarios(items):
+            asked[by_platform["android"][0]] += pair_scenarios(items)
+            colleagues = by_platform["ios"]
+    out_dir = claim_run_dir("suite-%s" % name)
+    save_json(out_dir / "suite.json", {"suite": name, "build": build_id(top), "apps": pack_apps(), "asked": asked})
     devtest = str(HERE / "devtest.py")
     worst, lock = 0, threading.Lock()
     say("suite %s · build %s · phones %s · output in %s" % (name, build_id(top), ", ".join(phones), out_dir))
+    for phone, names in asked.items():
+        if not names and phone not in colleagues:
+            print("  %s · nothing to run: the suite (or these tiers) has no scenario for it" % phone)
 
     def job(scenario: str, phone: str) -> int:
         cmd = [sys.executable, devtest, "--owner", owner, "--device", phone, "--worktree", str(top), "run",
@@ -70,33 +120,30 @@ def run(name: str, phones: list, top: Path, owner: str, tiers=None) -> int:
         with lock:
             for v in verdicts or ["(no verdict line, exit %d: see %s)" % (code, out)]:
                 print("  %s · %s · %s (%dm)" % (scenario, phone, v[:300], (time.time() - t0) // 60), flush=True)
-        return code
+        return code if code >= 0 else 2  # killed by a signal: max() would let another phone's 0 hide it
 
-    for tier, items in suite.TIERS:
-        if tiers and tier not in tiers:
-            continue
+    for tier, items in chosen:
         print("tier %s" % tier, flush=True)
-        queues = {}
-        for scenario, where in items:
-            for platform in where.split():
-                if platform != "pair" and platform in by_platform:
-                    queues.setdefault(by_platform[platform], []).append(scenario)
+        queues = phone_queues(items, by_platform)
         codes = []
 
         def drain(phone, names):
             for n in names:
-                codes.append(job(n, phone))
+                try:
+                    codes.append(job(n, phone))
+                except Exception as e:  # it would end this phone's queue without a trace
+                    print("  %s · %s · BLOCKED: no run, or no output from it: %s" % (n, phone, e), flush=True)
+                    codes.append(2)
         threads = [threading.Thread(target=drain, args=(ph, ns)) for ph, ns in queues.items()]
         for t in threads:
             t.start()
         for t in threads:
             t.join()
-        pairs = [s for s, where in items if "pair" in where.split()]
-        for scenario in pairs:
-            if len(by_platform) < 2 or "android" not in by_platform:
+        for scenario in pair_scenarios(items):
+            if not can_pair:
                 print("  %s · skipped: needs an Android phone and an iPhone" % scenario)
                 continue
-            codes.append(job(scenario, by_platform["android"]))
+            codes.append(job(scenario, by_platform["android"][0]))
         worst = max([worst] + codes)
         if 1 in codes and tier in getattr(suite, "STOP_AFTER", ()):
             print("stopped after tier %s: an app FAIL there (STOP_AFTER)" % tier)
@@ -149,13 +196,21 @@ def current_version(scenario: str):
     return is_now
 
 
+def asked_runs(name: str, build: str) -> set:
+    """{(scenario, phone)} that runs of this suite on this build had to run; older runs left no suite.json."""
+    runs = [load_json(p, {}) for p in RUNS.glob("*-suite-%s/suite.json" % name)]
+    return {(s, phone) for r in runs if r.get("suite") == name and r.get("apps") == pack_apps()
+            and r["build"].split("+")[0] == build.split("+")[0] for phone, names in r["asked"].items() for s in names}
+
+
 def report(name: str, top: Path, build=None) -> int:
     suite = load(name)
     build = build or build_id(top)
     rows = entries(build)
     known = getattr(suite, "KNOWN", {})
     scenarios = [s for _, items in suite.TIERS for s, _ in items]
-    phones = sorted({r["phone"] for r in rows if r["scenario"] in scenarios})
+    asked = asked_runs(name, build)
+    phones = sorted({r["phone"] for r in rows if r["scenario"] in scenarios} | {p for _, p in asked})
     print("suite %s · build %s · %d ledger entries" % (name, build, sum(r["scenario"] in scenarios for r in rows)))
     if not phones:
         print("no verdict for this build yet")
@@ -167,7 +222,9 @@ def report(name: str, top: Path, build=None) -> int:
         for p in phones:
             mine = [r for r in rows if r["scenario"] == s and r["phone"] == p]
             if not mine:
-                cells.append("-")
+                cells.append("NOT RUN" if (s, p) in asked else "-")
+                if (s, p) in asked:
+                    details.append("  %s %s NOT RUN: asked for, no verdict on this build" % (s, p))
                 continue
             # Verdicts of the scenario as it is now win; those of an older version only fill what it has not judged.
             is_now = current_version(s)
