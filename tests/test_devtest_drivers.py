@@ -2,11 +2,15 @@
 """The device-test drivers, codecs, guards and generic flows without a phone or a pack.
 Run: python3 tests/test_devtest_drivers.py (exit 0 = green)."""
 
+import contextlib
+import hashlib
+import io
 import os
 import plistlib
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -84,6 +88,87 @@ def test_each_iphone_has_its_own_wda_channel_and_reuses_only_a_wda_that_tunnels_
                 raise AssertionError("reused a WDA whose forward tunnels to another iPhone")
             except RuntimeError:
                 pass
+
+
+def profile(name, app_id, days, phones=("TEST-PHONE-A",), **grants):
+    """A provisioning profile as decode_profile returns it, `days` from its expiration."""
+    expires = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0) + timedelta(days=days)
+    return {"Name": name, "ExpirationDate": expires, "ProvisionedDevices": list(phones),
+            "DeveloperCertificates": [b"certificate"], "Entitlements": {"application-identifier": app_id, **grants}}
+
+
+@contextlib.contextmanager
+def installed_profiles(*profiles, bundle="com.example.app"):
+    """Those profiles installed for TEAM.<bundle>, searched in this order: one folder each."""
+    folders = [Path(tempfile.mkdtemp()) for _ in profiles]
+    for folder, made in zip(folders, profiles):
+        (folder / "p.mobileprovision").write_bytes(plistlib.dumps(made))
+    ios = {"team_id": "TEAM", "bundle_id": bundle, "entitlements": "App.entitlements"}
+    with mock.patch.object(C, "CONFIG", {"ios": ios}), mock.patch.object(W, "PROFILE_DIRS", folders), \
+            mock.patch.object(W, "decode_profile", lambda p: plistlib.loads(p.read_bytes())):
+        yield
+
+
+def chosen_profile(*profiles):
+    names = set()
+    for order in (profiles, profiles[::-1]):
+        with installed_profiles(*order):
+            names.add(W.find_profile("TEST-PHONE-A")[1]["Name"])
+    assert len(names) == 1, "the choice depends on the search order: %s" % names
+    return names.pop()
+
+
+def test_a_wildcard_profile_is_accepted_and_the_closest_match_wins_before_the_latest_expiration():
+    team, prefix = profile("team", "TEAM.*", 300), profile("prefix", "TEAM.com.example.*", 200)
+    explicit = profile("explicit", "TEAM.com.example.app", 100)
+    assert chosen_profile(team) == "team" and chosen_profile(prefix) == "prefix"
+    assert chosen_profile(team, explicit) == "explicit" and chosen_profile(prefix, explicit) == "explicit"
+    assert chosen_profile(team, prefix) == "prefix"
+    assert chosen_profile(team, profile("later team", "TEAM.*", 301)) == "later team"
+    assert chosen_profile(explicit, profile("later explicit", "TEAM.com.example.app", 101)) == "later explicit"
+    assert chosen_profile(team, profile("expired explicit", "TEAM.com.example.app", -1)) == "team"
+
+
+def test_a_wildcard_of_another_team_or_prefix_and_an_expired_one_and_one_without_the_phone_are_refused():
+    app = "com.example.app"
+    for why, bundle, refused in (
+            ("another team", app, profile("p", "OTHER.*", 300)),
+            ("near-miss prefix", "com.examples.app", profile("p", "TEAM.com.example.*", 300)),
+            ("a longer prefix", app, profile("p", "TEAM.com.example.app.*", 300)),
+            ("nothing left for the star", app, profile("p", "TEAM.com.example.app*", 300)),
+            ("expired", app, profile("p", "TEAM.*", -1)),
+            ("phone not listed", app, profile("p", "TEAM.*", 300, phones=["TEST-PHONE-B"]))):
+        with installed_profiles(refused, bundle=bundle):
+            try:
+                W.find_profile("TEST-PHONE-A")
+                raise AssertionError("accepted a profile to refuse: " + why)
+            except W.Fail as e:
+                assert "no valid profile for TEAM.%s that lists device TEST-PHONE-A" % bundle in str(e)
+
+
+def test_signing_with_a_wildcard_profile_writes_no_star_and_prints_the_entitlements_it_cannot_grant():
+    top, app = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp()) / "Example.app"
+    app.mkdir()
+    (top / "App.entitlements").write_bytes(plistlib.dumps({
+        "aps-environment": "development", "keychain-access-groups": ["$(AppIdentifierPrefix)com.example.shared"]}))
+    identity, signed = hashlib.sha1(b"certificate").hexdigest().upper(), []
+
+    def tool(cmd, **kw):
+        if "--entitlements" in cmd:
+            signed.append(plistlib.loads(Path(cmd[cmd.index("--entitlements") + 1]).read_bytes()))
+        return SimpleNamespace(returncode=0, stderr="", stdout="1) " + identity)
+
+    team = profile("team", "TEAM.*", 300, **{"keychain-access-groups": ["TEAM.*"], "get-task-allow": True,
+                                             "com.apple.developer.team-identifier": "TEAM"})
+    out = io.StringIO()
+    with installed_profiles(team), mock.patch.object(W, "APPS", Path(tempfile.mkdtemp())), \
+            mock.patch.object(W, "worktree", lambda arg: top), mock.patch.object(W, "pick_udid", lambda udid: udid), \
+            mock.patch.object(W, "run", tool), contextlib.redirect_stdout(out):
+        W.cmd_sign(SimpleNamespace(worktree=None, app=str(app), udid="TEST-PHONE-A"))
+    assert signed == [{"application-identifier": "TEAM.com.example.app", "get-task-allow": True,
+                       "com.apple.developer.team-identifier": "TEAM",
+                       "keychain-access-groups": ["TEAM.com.example.app", "TEAM.com.example.shared"]}], signed
+    assert "with profile team" in out.getvalue() and "dropped: aps-environment (not in the profile)" in out.getvalue()
 
 
 def test_prefs_codec_reads_and_writes_datastore_and_plist():

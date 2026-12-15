@@ -291,22 +291,34 @@ def app_identifier() -> str:
     return "%s.%s" % (need("ios.team_id"), need("ios.bundle_id"))
 
 
+def match_length(pattern: str) -> int:
+    """How many characters of app_identifier() a profile's application-identifier spells out: all of them when it is
+    explicit, those before the `*` when it is a wildcard that covers the app, 0 when it is for another app."""
+    own = app_identifier()
+    if pattern == own:
+        return len(own)
+    prefix = pattern[:-1]
+    return len(prefix) if pattern.endswith("*") and own.startswith(prefix) and own != prefix else 0
+
+
 def find_profile(udid: str):
+    """(path, content) of the closest match that is valid and lists the phone; between equals, the last to expire."""
     now = datetime.now(timezone.utc)
-    best = None
+    best, best_rank = None, None
     for d in PROFILE_DIRS:
         for p in d.glob("*.mobileprovision"):
             info = decode_profile(p)
             ent = info.get("Entitlements", {})
-            if ent.get("application-identifier") != app_identifier():
+            length = match_length(ent.get("application-identifier", ""))
+            if not length:
                 continue
             exp = info.get("ExpirationDate")
             if exp is not None and exp.replace(tzinfo=timezone.utc) < now:
                 continue
             if _norm(udid) not in {_norm(x) for x in info.get("ProvisionedDevices", [])}:
                 continue
-            if best is None or exp > best[1].get("ExpirationDate"):
-                best = (p, info)
+            if best is None or (length, exp) > best_rank:
+                best, best_rank = (p, info), (length, exp)
     if best is None:
         raise Fail("no valid profile for %s that lists device %s. Open the project once in Xcode "
                    "with an account to create it." % (app_identifier(), udid))
