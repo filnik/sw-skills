@@ -98,7 +98,10 @@ python3 <skills>/review-codex/scripts/plan_review.py --check --out DIR
 
 `--context` files are read in full by the reviewer (the caller's rules for this review, lint output); `--effort`
 replaces the default strongest model; `--prepare` writes the prompt and prints the sub-codex command instead of
-running it, for a caller that launches runs itself and then calls `--check`.
+running it, for a caller that launches runs itself and then calls `--check`. `--check` composes `plan-review.json`
+and `.md` from the raw result; on a raw result they were already composed from, it prints the same lines with the
+same exit and writes nothing, so a digest of the json taken earlier still holds. A changed raw result rewrites both,
+with a new `finished`.
 
 | Exit | Meaning |
 |---|---|

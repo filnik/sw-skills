@@ -8,7 +8,8 @@ Run (prepares the prompt, runs sub-codex once, checks what it wrote):
 Check only (after a run launched apart, a Claude agent's run, or an edit of plan-review.raw.json):
     plan_review.py --check --out DIR
 
---prepare writes the prompt and prints the sub-codex command instead of running it.
+--prepare writes the prompt and prints the sub-codex command instead of running it. --check on a raw result already
+composed prints the same lines and writes nothing; it rewrites the json and the report once the raw result changes.
 Exit: 0 review written, last line `plan-review: <blocking|findings|clean> <json>` · 1 the Codex run failed ·
 2 bad arguments or input, nothing started · 3 Codex cannot start inside a sandbox · 4 the checkout is outside the
 folders Codex may use · 5 handed to a Claude agent: make the Agent call printed above, then --check ·
@@ -484,6 +485,29 @@ def render(final: dict) -> str:
     return "\n".join(lines)
 
 
+def dump(final: dict) -> str:
+    return json.dumps(final, indent=2, ensure_ascii=False) + "\n"
+
+
+def same_bytes(path: Path, text: str) -> bool:
+    try:
+        return path.read_bytes() == text.encode("utf-8")
+    except OSError:
+        return False
+
+
+def composed_before(path: Path, final: dict) -> dict | None:
+    """The review already at path when it is byte for byte what final composes, but for its finish time; else None."""
+    try:
+        finished = json.loads(path.read_bytes().decode("utf-8")).get("finished")
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, AttributeError):
+        return None
+    if not isinstance(finished, str):
+        return None
+    kept = {**final, "finished": finished}
+    return kept if same_bytes(path, dump(kept)) else None
+
+
 def check(out: Path) -> int:
     req_path = out / REQUEST
     if not req_path.is_file():
@@ -506,8 +530,14 @@ def check(out: Path) -> int:
         print("\n".join(f"  - {e}" for e in errors))
         print(f"invalid: {len(errors)} problem(s)")
         return 7
-    write_atomic(out / FINAL, json.dumps(final, indent=2, ensure_ascii=False) + "\n")
-    write_atomic(out / REPORT, render(final))
+    kept = composed_before(out / FINAL, final)
+    if kept:
+        final = kept
+    else:
+        write_atomic(out / FINAL, dump(final))
+    report = render(final)
+    if not kept or not same_bytes(out / REPORT, report):
+        write_atomic(out / REPORT, report)
     c = final["counts"]
     print(f"report: {out / REPORT}")
     print("open: " + ", ".join(f"{c['open'][s]} {s}" for s in SEVERITIES)

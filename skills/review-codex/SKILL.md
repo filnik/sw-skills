@@ -51,8 +51,10 @@ The argument picks the mode:
   (no repo: the current checkout's, or the playbook's default). Review it in a local clone whose `git rev-parse HEAD`
   is `headRefOid`: the current checkout, one of its worktrees (`git worktree list --porcelain` prints each HEAD), or
   one of the clones the playbook names. The user's PR in the current checkout: review it there, working tree included
-  (say so). None at the PR head: give the user the command that puts a clean clone there (`gh pr checkout <n>`, or
-  the playbook's way) and go on only once that clone's HEAD is the PR head. Never switch, pull or reset a clone
+  (say so). None at the PR head: give the user the commands that put a clean clone there (`git fetch origin
+  +refs/pull/<n>/head:refs/remotes/pull/<n>` and `git switch --detach refs/remotes/pull/<n>`, so the head sits on a
+  remote-tracking ref that `fetch --prune` keeps and cleanup tools see it is pushed; or the playbook's way) and go on
+  only once that clone's HEAD is the PR head. Never switch, pull or reset a clone
   yourself.
 - **A path or a commit range**: as given.
 - **`plan` and an OpenSpec change**: read [references/plan.md](references/plan.md) now; it replaces §1–§7, while §0
