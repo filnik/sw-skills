@@ -466,6 +466,13 @@ class IOS:
     def app_state(self) -> int:
         return int(self.http("POST", "/session/%s/wda/apps/state" % self.sid(), {"bundleId": self.app}).get("value", 0))
 
+    def pid(self) -> str:
+        """Empty unless the app is in front: WebDriverAgent names only the active app's process."""
+        active = self.http("GET", "/wda/activeAppInfo", timeout=10).get("value") or {}
+        if active.get("bundleId") != self.app:
+            return ""
+        return str(active.get("pid") or "")
+
     def running(self) -> bool:
         return self.app_state() >= 3
 
