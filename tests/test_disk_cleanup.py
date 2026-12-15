@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import types
@@ -170,7 +171,7 @@ def test_clean():
     dc.save_plan(plan, items, argparse.Namespace())
 
     write(H / "Library/Caches/bar/new.bin")  # bar changes after the scan
-    dc.processes = lambda: ""  # nothing running holds the checkout
+    dc.processes = lambda fresh=False: ""  # nothing running holds the checkout
     ids = ",".join(str(by_path[str(p)]) for p in (H / "Library/Caches/foo", H / "Library/Caches/bar", app))
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
@@ -284,7 +285,7 @@ def test_pool_build_output_goes_when_clean_and_untouched_today_or_dirty_and_unto
         items = dc.pool_builds({d: dc.repo_state(d) for d in dirs}, [], "/", dc.midnight(0), dc.midnight(6),
                                "clean", "dirty")
         assert {Path(i["path"]).name: i["dirty_ok"] for i in items} == {"slot-old": False, "slot-stale": True}, items
-        dc.processes = lambda: ""
+        dc.processes = lambda fresh=False: ""
         item = next(i for i in items if i["path"] == str(old))
         assert dc.recheck(item) is None, dc.recheck(item)
         write(old / "node_modules/.idea-like/workspace.xml")  # an IDE closing writes ignored files after the scan
@@ -310,7 +311,7 @@ def test_idle_clean_pool_checkout_goes_whole_and_dirty_or_claimed_ones_are_kept(
         (pool / "claims.json").write_text(json.dumps({str(taken): {"pid": str(os.getpid())},
                                                       str(ended): {"pid": str(done.pid)}}))
         dirs = dc.pool_checkouts()
-        dc.processes = lambda: ""
+        dc.processes = lambda fresh=False: ""
         in_use = dc.held(dirs)
         assert in_use == {str(taken)}, "a claim whose session ended reserves nothing"
         repos, kept = dc.pool_items({d: dc.repo_state(d) for d in dirs}, in_use, 20, "/")
@@ -321,6 +322,336 @@ def test_idle_clean_pool_checkout_goes_whole_and_dirty_or_claimed_ones_are_kept(
         assert why["slot-taken"].startswith("a running process uses it"), why
         assert dc.fenced({"cat": "checkouts", "path": str(clean), "kind": "dir"})
         assert not dc.fenced({"cat": "checkouts", "path": str(pool), "kind": "dir"})
+
+
+NIGHT = argparse.Namespace(idle_hours=8, days=14, dirty_checkout_days=7, derived_days=7, kap_days=5,
+                           kap_exported_days=2, dry_run=False)
+
+
+def gitc(where, *args):
+    """git with a fixed identity, its commits and reflog entries dated 30 days back."""
+    dates = "%d +0000" % OLD
+    return subprocess.run(["git", "-C", str(where), "-c", "user.name=t", "-c", "user.email=t@e", *args], check=True,
+                          capture_output=True, text=True,
+                          env={**os.environ, "GIT_AUTHOR_DATE": dates, "GIT_COMMITTER_DATE": dates}).stdout.strip()
+
+
+def bare_pool(name):
+    """A pool root holding a bare repo with a network origin, as a checkout pool script keeps it: two commits, both
+    on origin/main, the second one ignoring .env too."""
+    up, g = repo(name, TMP / "upstreams")
+    write(up / ".gitignore", "node_modules/\n.env\n")
+    g("commit", "-qam", "ignore .env")
+    root, bare = H / name, H / name / ".app.git"
+    root.mkdir()
+    gitc(TMP, "clone", "-q", "--bare", str(up), str(bare))
+    gitc(bare, "config", "core.logAllRefUpdates", "true")  # a bare repo logs no worktree HEAD without it
+    gitc(bare, "remote", "set-url", "origin", "git@example.com:org/app.git")
+    gitc(bare, "update-ref", "refs/remotes/origin/main", "HEAD")
+    return root, bare
+
+
+def admin(worktree):
+    return Path((worktree / ".git").read_text().split(": ", 1)[1].strip())
+
+
+def idle(worktree, ts=OLD):
+    """The worktree and its folder in the bare repo last touched at ts."""
+    age(worktree, ts)
+    age(admin(worktree), ts)
+    return worktree
+
+
+def slot(bare, name, *how, at="HEAD"):
+    """A worktree of the pool's bare repo idle for 30 days: detached at `at`, or as `how` says (-b BRANCH)."""
+    path = bare.parent / name
+    gitc(bare, "worktree", "add", "-q", *(how or ("--detach",)), str(path), at)
+    return idle(path)
+
+
+def night(block, cwd=None, dry_run=False):
+    out, here = io.StringIO(), os.getcwd()
+    try:
+        os.chdir(cwd or TMP)
+        with configured(block), contextlib.redirect_stdout(out):
+            dc.nightly(argparse.Namespace(**{**vars(NIGHT), "dry_run": dry_run}))
+    finally:
+        os.chdir(here)
+    return out.getvalue()
+
+
+def kept_line(out, p):
+    return next((ln for ln in out.splitlines() if ln.startswith(f"  – kept {dc.short(p)}: ")), "")
+
+
+def test_nightly_deletes_only_idle_clean_pushed_free_worktrees_and_says_why_it_keeps_each_other_checkout():
+    root, bare = bare_pool("wpool")
+    first = gitc(bare, "rev-parse", "HEAD~1")
+    dirty = slot(bare, "app-dirty")
+    write(dirty / "src.js", "changed")
+    untracked = slot(bare, "app-untracked")
+    write(untracked / "notes.txt")
+    unpushed = slot(bare, "app-unpushed", "-b", "topic")
+    write(unpushed / "new.js")
+    gitc(unpushed, "add", ".")
+    gitc(unpushed, "commit", "-qm", "wip")
+    stashed = slot(bare, "app-stashed", at=first)
+    write(stashed / "src.js", "wip")
+    gitc(stashed, "stash", "-q")
+    claimed, held, here = slot(bare, "app-claimed"), slot(bare, "app-held"), slot(bare, "app-here")
+    recent = idle(slot(bare, "app-recent"), time.time() - 2 * dc.DAY)
+    edited = slot(bare, "app-edited")
+    os.utime(edited / "lib/a.js", (time.time() - 2 * dc.DAY,) * 2)  # same content: only its time says so
+    locked = slot(bare, "app-locked")
+    gitc(bare, "worktree", "lock", str(locked))
+    merging = slot(bare, "app-merging")
+    write(admin(merging) / "MERGE_HEAD", first)
+    secrets = slot(bare, "app-secrets")
+    write(secrets / ".env", "TOKEN=1")
+    clone = root / "app-clone"
+    gitc(TMP, "clone", "-q", str(bare), str(clone))
+    gitc(clone, "remote", "set-url", "origin", "git@example.com:org/app.git")
+    ignored = slot(bare, "app-ignored")
+    write(ignored / "node_modules/cache.js")
+    branch, ended, plain = slot(bare, "app-branch", "-b", "done"), slot(bare, "app-ended"), slot(bare, "app-idle")
+    for p in (dirty, untracked, unpushed, stashed, merging, secrets, ignored):
+        idle(p)
+    age(clone)
+    done = subprocess.Popen(["true"])
+    done.wait()
+    (root / "claims.json").write_text(json.dumps({str(claimed): {"pid": str(os.getpid())},
+                                                  str(ended): {"pid": str(done.pid)}}))
+    dc.processes = lambda fresh=False: f"{held}/src.js"
+    block = {"pools": [{"root": "~/wpool", "checkouts": ["app-*", ".app.git"], "claims": "claims.json",
+                        "nightly_delete_days": 7}]}
+    reasons = {dirty: "1 modified or untracked files", untracked: "1 modified or untracked files",
+               unpushed: "1 commits on topic not on any remote", stashed: "1 stashes made here",
+               claimed: "a running process uses it, or a session claimed it",
+               held: "a running process uses it, or a session claimed it", here: "the folder this session runs in",
+               recent: "clean, but touched 2 days ago", edited: "app-edited/lib/a.js changed in the last 7 days",
+               locked: "locked (git worktree lock)", merging: "a git operation in progress (MERGE_HEAD)",
+               secrets: "ignored files no build brings back: .env", clone: "not a linked worktree",
+               bare: "not a git checkout"}
+    gone = [ignored, branch, ended, plain]
+
+    out = night(block, here, dry_run=True)
+    assert all(p.exists() for p in gone) and all(f"· would delete {dc.short(p)} " in out for p in gone), out
+    out = night(block, here)
+    for p, why in reasons.items():
+        assert p.exists() and why in kept_line(out, p), (p, why, out)
+    for p in gone:
+        assert not p.exists() and not (bare / "worktrees" / p.name).exists() and f"✓ {dc.short(p)} " in out, out
+    listed = gitc(bare, "worktree", "list", "--porcelain")
+    assert not any(f"worktree {p}\n" in listed + "\n" for p in gone), listed
+    assert gitc(bare, "branch", "--list", "done") and gitc(stashed, "stash", "list"), "its branch and stashes stay"
+
+
+def test_nightly_deletes_no_worktree_when_claims_or_processes_are_unreadable_or_the_pool_does_not_opt_in():
+    root, bare = bare_pool("wpool2")
+    one, two = slot(bare, "app-1"), slot(bare, "app-2")
+    pool = {"root": "~/wpool2", "checkouts": ["app-*"], "claims": "claims.json"}
+    opted = {"pools": [{**pool, "nightly_delete_days": 7}]}
+    (root / "claims.json").write_text("{not json")
+    dc.processes = lambda fresh=False: ""
+    out = night(opted)
+    assert one.exists() and two.exists(), out
+    assert "running processes or a claims file not readable" in kept_line(out, one), out
+    (root / "claims.json").write_text("{}")
+    dc.processes = lambda fresh=False: None
+    out = night(opted)
+    assert one.exists() and two.exists() and "not readable" in kept_line(out, two), out
+    dc.processes = lambda fresh=False: ""
+    out = night({"pools": [pool]})
+    assert one.exists() and two.exists() and "kept" not in out, "a pool without nightly_delete_days loses nothing"
+    out = night({"pools": [{**pool, "nightly_delete_days": "7"}]})
+    assert one.exists() and "not a whole number" in kept_line(out, one), out
+
+    # decided, then claimed before its turn: the recheck right before the delete keeps it
+    with configured(opted):
+        items, _ = dc.nightly_checkouts({d: dc.repo_state(d) for d in (one, two)}, set(), "/")
+        assert sorted(i["path"] for i in items) == [str(one), str(two)], items
+        (root / "claims.json").write_text(json.dumps({str(one): {"pid": str(os.getpid())}}))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            went = [dc.run_item(i, False) for i in sorted(items, key=lambda i: i["path"])]
+    assert went == [False, True] and one.exists() and not two.exists(), out.getvalue()
+    assert "a running process uses it, or a session claimed it" in out.getvalue()
+
+
+def test_pools_sharing_a_root_keep_their_own_build_dirs_and_a_given_config_is_not_remembered():
+    root = H / "shared"
+    for name in ("app-1", "web-1", "other"):
+        (root / name).mkdir(parents=True)
+    pools = [{"root": "~/shared", "checkouts": ["app-*"], "build_dirs": ["build"]},
+             {"root": "~/shared", "checkouts": ["web-*"], "build_dirs": ["node_modules"]}]
+    with configured({"pools": pools}):
+        assert dc.pool_build_dirs(root / "app-1") == {"build"}
+        assert dc.pool_build_dirs(root / "web-1") == {"node_modules"}
+        assert dc.pool_of(root / "other") == {}
+    given = TMP / "given/project.json"
+    write(given, json.dumps({"disk_cleanup": {"pools": pools}}))
+    before = dc.REMEMBERED.read_text() if dc.REMEMBERED.exists() else None
+    argv, out = sys.argv, io.StringIO()
+    try:
+        sys.argv = ["disk_cleanup.py", "--config", str(given), "nightly", "--dry-run"]
+        with contextlib.redirect_stdout(out):
+            dc.main()
+    finally:
+        sys.argv = argv
+        dc.configure(None, {})
+    assert f"config {dc.short(given)}" in out.getvalue(), out.getvalue()
+    assert (dc.REMEMBERED.read_text() if dc.REMEMBERED.exists() else None) == before
+
+
+def commit(worktree, name, *extra):
+    write(worktree / name, name)
+    gitc(worktree, "add", ".")
+    gitc(worktree, "commit", "-qm", name, *extra)
+
+
+def test_nightly_keeps_a_worktree_with_an_abandoned_commit_and_deletes_one_whose_commit_was_amended():
+    root, bare = bare_pool("rpool")
+    base = gitc(bare, "rev-parse", "HEAD")
+    abandoned = slot(bare, "app-abandoned")
+    commit(abandoned, "wip.js")
+    gitc(abandoned, "checkout", "-q", "--detach", base)  # the commit is left behind on no branch
+    amended = slot(bare, "app-amended", "-b", "am")
+    commit(amended, "first.js")
+    commit(amended, "second.js", "--amend")
+    gitc(bare, "update-ref", "refs/remotes/origin/am", "am")
+    for p in (abandoned, amended):
+        idle(p)
+    dc.processes = lambda fresh=False: ""
+    out = night({"pools": [{"root": "~/rpool", "checkouts": ["app-*"], "nightly_delete_days": 7}]})
+    assert abandoned.exists(), out
+    assert "1 commits made here and left behind on no branch or remote" in kept_line(out, abandoned), out
+    assert not amended.exists() and f"✓ {dc.short(amended)} " in out, out
+
+
+def test_nightly_keeps_a_worktree_whose_reflog_cannot_be_read_or_whose_rebase_was_left_behind_and_deletes_one_rebased_onto_a_pushed_branch():
+    root, bare = bare_pool("rpool2")
+    first, tip = gitc(bare, "rev-parse", "HEAD~1"), gitc(bare, "rev-parse", "HEAD")
+    unreadable = slot(bare, "app-unreadable")
+    log = admin(unreadable) / "logs/HEAD"
+    assert log.is_file(), log
+    left = slot(bare, "app-left", at=first)
+    commit(left, "q.js")
+    gitc(left, "rebase", "-q", tip)  # on a detached HEAD only the reflog keeps the rebased commit
+    gitc(left, "checkout", "-q", "--detach", tip)
+    rebased = slot(bare, "app-rebased", "-b", "rb", at=first)
+    commit(rebased, "y.js")
+    commit(rebased, "z.js")
+    gitc(rebased, "rebase", "-q", tip)
+    gitc(bare, "update-ref", "refs/remotes/origin/rb", "rb")
+    for p in (unreadable, left, rebased):
+        idle(p)
+    dc.processes = lambda fresh=False: ""
+    os.chmod(log, 0)
+    try:
+        out = night({"pools": [{"root": "~/rpool2", "checkouts": ["app-*"], "nightly_delete_days": 7}]})
+    finally:
+        if log.exists():
+            os.chmod(log, 0o644)
+    assert unreadable.exists() and "cannot read the reflog of its HEAD" in kept_line(out, unreadable), out
+    assert left.exists(), out
+    # q.js and its rebased copy: neither is on a branch, a remote or HEAD
+    assert "2 commits made here and left behind on no branch or remote" in kept_line(out, left), out
+    assert not rebased.exists() and f"✓ {dc.short(rebased)} " in out, out
+
+
+def test_nightly_keeps_worktrees_that_left_behind_a_cherry_pick_or_a_merge_or_a_commit_before_a_rebase_of_another_branch_or_an_aborted_rebase_and_deletes_ones_whose_rebase_was_pushed_or_that_only_visited_commits():
+    root, bare = bare_pool("rpool3")
+    first, tip = gitc(bare, "rev-parse", "HEAD~1"), gitc(bare, "rev-parse", "HEAD")
+    helper = slot(bare, "helper")  # outside the pool's pattern: it only makes the branches below
+    for branch, at, name, text in (("ours", tip, "src.js", "ours"), ("theirs", tip, "src.js", "theirs"),
+                                   ("pk", tip, "pick.js", "pick"), ("other", first, "other.js", "other")):
+        gitc(helper, "checkout", "-q", "-b", branch, at)
+        write(helper / name, text)
+        gitc(helper, "add", ".")
+        gitc(helper, "commit", "-qm", branch)
+    gitc(helper, "checkout", "-q", "--detach", tip)
+    picked = slot(bare, "app-picked", at=first)
+    gitc(picked, "cherry-pick", "pk")
+    merged = slot(bare, "app-merged", at="ours")
+    gitc(merged, "merge", "-q", "--no-edit", "pk")
+    resolved = slot(bare, "app-resolved", at="ours")
+    with contextlib.suppress(subprocess.CalledProcessError):
+        gitc(resolved, "merge", "-q", "--no-edit", "theirs")
+    write(resolved / "src.js", "resolved")
+    gitc(resolved, "add", ".")
+    gitc(resolved, "commit", "-q", "--no-edit")
+    for p in (picked, merged, resolved):
+        gitc(p, "checkout", "-q", "--detach", tip)
+    elsewhere = slot(bare, "app-elsewhere", at=first)
+    commit(elsewhere, "e.js")
+    gitc(elsewhere, "rebase", "-q", tip, "other")  # rebases another branch and leaves e.js behind
+    gitc(bare, "update-ref", "refs/remotes/origin/other", "other")
+    aborted = slot(bare, "app-aborted", at=first)
+    write(aborted / "src.js", "aborted")
+    gitc(aborted, "commit", "-qam", "aborted")
+    with contextlib.suppress(subprocess.CalledProcessError):
+        gitc(aborted, "rebase", "-q", "theirs")
+    gitc(aborted, "rebase", "--abort")
+    gitc(aborted, "checkout", "-q", "--detach", tip)
+    pushed = slot(bare, "app-pushed", at=first)
+    commit(pushed, "p.js")
+    gitc(pushed, "rebase", "-q", tip)
+    gitc(bare, "update-ref", "refs/remotes/origin/p", gitc(pushed, "rev-parse", "HEAD"))
+    gitc(pushed, "checkout", "-q", "--detach", tip)
+    indented = slot(bare, "app-indented", at=first)
+    write(indented / "i.js", "    i")
+    gitc(indented, "add", ".")
+    gitc(indented, "commit", "-qm", "i")
+    gitc(indented, "rebase", "-q", tip)
+    write(indented / "i.js", "i")  # the pushed commit has the same change, but not the same indentation
+    gitc(indented, "commit", "-qa", "--amend", "--no-edit")
+    gitc(bare, "update-ref", "refs/remotes/origin/i", gitc(indented, "rev-parse", "HEAD"))
+    gitc(indented, "checkout", "-q", "--detach", tip)
+    # commits made elsewhere that this one only went to: a fetched pull request head, say
+    fetched = [gitc(bare, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", f"fetched {n}") for n in (1, 2)]
+    visited = slot(bare, "app-visited", at=fetched[0])
+    gitc(visited, "checkout", "-q", "--detach", fetched[1])
+    gitc(visited, "checkout", "-q", "--detach", tip)
+    kept = (picked, merged, resolved, elsewhere, aborted, indented)
+    for p in (*kept, pushed, visited):
+        idle(p)
+    dc.processes = lambda fresh=False: ""
+    out = night({"pools": [{"root": "~/rpool3", "checkouts": ["app-*"], "nightly_delete_days": 7}]})
+    for p in kept:
+        assert p.exists(), (p, out)
+        assert "1 commits made here and left behind on no branch or remote" in kept_line(out, p), (p, out)
+    for p in (pushed, visited):
+        assert not p.exists() and f"✓ {dc.short(p)} " in out, (p, out)
+    assert helper.exists() and dc.short(helper) not in out, out
+
+
+def test_nightly_keeps_review_worktrees_with_a_local_commit_or_a_pr_head_only_in_fetch_head_and_deletes_one_whose_pr_head_has_a_remote_ref():
+    up, _ = repo("review-up", TMP / "upstreams")
+    for n in (5, 6, 7):  # pull request heads whose branches the main clone never fetched, as from a fork
+        sha = gitc(up, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", f"pr {n}")
+        gitc(up, "update-ref", f"refs/pull/{n}/head", sha)
+    root = H / "rvpool"
+    main, slot_clone = root / "app", root / "app-1"
+    for c in (main, slot_clone):
+        gitc(TMP, "clone", "-q", str(up), str(c))
+    gitc(main, "fetch", "-q", "origin", "refs/pull/5/head")
+    gitc(main, "worktree", "add", "-q", "--detach", str(root / "app-pr5"), "FETCH_HEAD")
+    for n in (6, 7):
+        gitc(main, "fetch", "-q", "origin", f"+refs/pull/{n}/head:refs/remotes/pull/{n}")
+        gitc(main, "worktree", "add", "-q", "--detach", str(root / f"app-pr{n}"), f"refs/remotes/pull/{n}")
+    commit(root / "app-pr6", "review-fix.js")
+    gitc(main, "fetch", "-q", "--prune", "origin")
+    assert gitc(main, "rev-parse", "refs/remotes/pull/7"), "fetch --prune dropped the pull request ref"
+    for p in (root / "app-pr5", root / "app-pr6", root / "app-pr7"):
+        idle(p)
+    age(slot_clone)
+    dc.processes = lambda fresh=False: ""
+    out = night({"pools": [{"root": "~/rvpool", "checkouts": ["app-pr[0-9]*"], "nightly_delete_days": 7}]})
+    assert "1 commits on a detached HEAD, saved nowhere else" in kept_line(out, root / "app-pr6"), out
+    assert "1 commits on a detached HEAD, saved nowhere else" in kept_line(out, root / "app-pr5"), out
+    assert not (root / "app-pr7").exists() and f"✓ {dc.short(root / 'app-pr7')} " in out, out
+    assert main.exists() and slot_clone.exists(), out
+    assert f"{dc.short(main)} " not in out and dc.short(slot_clone) not in out, out
 
 
 def test_orphan_apps_when_the_recorded_checkout_is_gone_and_signed_before_idle_hours_or_signed_days_ago():

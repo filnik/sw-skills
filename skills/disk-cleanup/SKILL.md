@@ -1,6 +1,6 @@
 ---
 name: disk-cleanup
-description: Frees disk space on a developer's machine without losing work - finds old screen recordings (Kapture, OBS, Kap's temp files), the ignored build output (node_modules, build, target, .venv, .gradle…) of git checkouts nobody touched for a while, clean idle checkouts of a configured pool, stale Xcode DerivedData and device symbols, unavailable simulators, Gradle versions no project uses, package-manager caches (npm, yarn, pnpm, pip, Homebrew, CocoaPods, Docker), idle ~/Library/Caches entries and huge files in Downloads and Desktop. Prints a numbered report with sizes and deletes only what the user picks, re-checking each item right before; an optional nightly mode removes only regenerable build output. macOS first, works on Linux. Use for "/disk-cleanup", "disk full", "free up space", "what is taking up space", "clean the disk", "delete the Kapture recordings", "disco pieno", "libera spazio", "pulisci il disco", "cosa occupa spazio", "non ho più spazio". Not for cleaning a single project's build (run its own clean task) or deleting personal files the user has not looked at.
+description: Frees disk space on a developer's machine without losing work - finds old screen recordings (Kapture, OBS, Kap's temp files), the ignored build output (node_modules, build, target, .venv, .gradle…) of git checkouts nobody touched for a while, clean idle checkouts of a configured pool, stale Xcode DerivedData and device symbols, unavailable simulators, Gradle versions no project uses, package-manager caches (npm, yarn, pnpm, pip, Homebrew, CocoaPods, Docker), idle ~/Library/Caches entries and huge files in Downloads and Desktop. Prints a numbered report with sizes and deletes only what the user picks, re-checking each item right before; an optional nightly mode removes only regenerable build output and, in a pool that opts in, idle clean worktrees. macOS first, works on Linux. Use for "/disk-cleanup", "disk full", "free up space", "what is taking up space", "clean the disk", "delete the Kapture recordings", "disco pieno", "libera spazio", "pulisci il disco", "cosa occupa spazio", "non ho più spazio". Not for cleaning a single project's build (run its own clean task) or deleting personal files the user has not looked at.
 ---
 
 # disk-cleanup
@@ -29,7 +29,9 @@ are optional; without a config the pool and device sections are left out.
 ```json
 {"disk_cleanup": {
   "pools": [{"root": "~/work", "checkouts": ["app-[0-9]*", "ws-*/*"], "claims": ".pick/claims.json",
-             "build_dirs": ["build", ".gradle"]}],
+             "build_dirs": ["build", ".gradle"]},
+            {"root": "~/work", "checkouts": ["web-[0-9]*"], "claims": ".pick/claims.json",
+             "build_dirs": ["node_modules", ".next"], "nightly_delete_days": 7}],
   "video_dirs": [{"path": "~/work/product", "skip": ["assets"]}],
   "signed_apps": "~/.cache/signed-apps",
   "phone_db_copies": "~/.cache/phones/*/db",
@@ -39,11 +41,16 @@ are optional; without a config the pool and device sections are left out.
 
 - `pools`: folders of checkouts a script creates and reuses, as glob patterns under `root`. `claims` is a JSON file
   `{"<checkout path>": {"pid": N}}`: a live pid reserves that checkout. `build_dirs`, when set, are the only build
-  folder names its checkouts lose (default: every build folder name the scan knows).
+  folder names its checkouts lose (default: every build folder name the scan knows). Pools can share a root: a
+  checkout belongs to the first pool whose patterns match it. `nightly_delete_days` (opt-in, a whole number of days):
+  the nightly run deletes this pool's linked worktrees that scan would offer whole once idle that many days; never a
+  clone, a main checkout or a bare repo. A claims file that is there but unreadable keeps every checkout.
 - `video_dirs`: folders whose videos are offered too, only by number; `skip` names subfolders left out.
 - `signed_apps`: one folder per signed app copy, named like its checkout or holding a `checkout` file with its path.
 - `phone_db_copies`: folders of copies of a phone's database, one folder per copy: all but the newest go.
 - `measure`: more folders measured in INFO. `defaults`: option defaults, such as `{"derived_days": 2}`.
+
+`disk_cleanup.py --config FILE scan|clean|nightly …` uses that config file instead, and does not remember it.
 
 `python3 "${CLAUDE_SKILL_DIR}/../../shared/project_config.py" section disk-cleanup` prints this skill's section of
 the playbook the config names, and nothing else of it: follow it. Where the section and this skill both speak, the
@@ -74,7 +81,7 @@ What it proposes, section by section:
 | Section | What | Safe? |
 |---|---|---|
 | recordings | older than `--recording-days` and not tracked by git: `Kapture*` videos in Downloads, Desktop, Movies and the video folders; every video in `~/Movies`, where OBS records (TV, iMovie and Photos libraries skipped). Kap's leftovers in the user temp dir (`getconf DARWIN_USER_TEMP_DIR`, not the sandbox `$TMPDIR`): raw recordings (`<32 hex>.mp4`) after `--kap-days`, after `--kap-exported-days` once exported, and export folders (`<32 hex>/Kapture … at H.MM.SS.mp4`, made by "copy to clipboard") after `--kap-exported-days`. "transcribed": a `.srt` or `.txt` sits next to it and stays | Kapture, Kap and OBS-named videos yes; other videos in Movies and every video of a video folder ⚠ by number only |
-| checkouts | pool checkouts with empty `git status`, no stash, no commit missing from every remote, no local remote, idle for `--pool-days` (reflog, index, HEAD, top-level files git does not ignore), not claimed, not held by a process, not the folder the session runs in. A worktree's branches live in its main repo, so for a worktree only a detached HEAD counts; a main checkout goes only with all its worktrees. Ignored files no build brings back (`.env`, keystores, a DVC cache, hand-written `local.properties`) make it ⚠ | yes, ⚠ ones by number |
+| checkouts | pool checkouts with empty `git status`, no stash, no commit missing from every remote, no local remote, idle for `--pool-days` (reflog, index, HEAD, top-level files git does not ignore), not claimed, not held by a process, not the folder the session runs in, no git operation in progress (merge, rebase, cherry-pick, revert, bisect), no file git tracks or would track changed within `--pool-days`. A worktree's branches and stashes live in its main repo and survive it, so for a worktree it is its HEAD that must be on a remote, or on a branch when detached, plus no stash made in it (on a commit its HEAD has been on, or naming its branch), no `git worktree lock`, and a readable HEAD reflog whose commits made in it (by commit, merge, cherry-pick, revert, am or a rebase) all sit on a branch or a remote, unless an amend replaced them or a later rebase copied them to one there with the same patch (a bare pool repo needs `core.logAllRefUpdates true` for that reflog); a main checkout goes only with all its worktrees. Ignored files no build brings back (`.env`, keystores, a DVC cache, hand-written `local.properties`) make it ⚠ | yes, ⚠ ones by number |
 | checkout-build | pool checkouts: ignored build folders (`build`, `.gradle`, `.kotlin`, `node_modules`…, any depth) of a checkout where no file git tracks or would track changed today (`--checkout-days` widens it; builds, IDE settings and other ignored files are no sign of work, a running build is caught by the process check), or for `--dirty-checkout-days` when it has uncommitted changes: they stay where they are. Other git checkouts: the same folders after `--days` untouched. Only folders git ignores and that hold no tracked file; sources, `.git` and the checkout the session runs in are never touched | yes |
 | xcode | DerivedData whose project is gone, belongs to a checkout above, or is unused for `--derived-days` (Xcode's `LastAccessedDate`); DeviceSupport except the newest per platform; simulators whose runtime is gone (`xcrun simctl delete unavailable`) | yes |
 | gradle | wrapper distributions and per-version caches no scanned project uses; the build cache | yes |
@@ -133,7 +140,8 @@ Use `--dry-run` first when the user wants to see what would go. Each row prints 
 why: modified after the scan, the checkout was used again or has uncommitted changes now, a process uses it or a
 session claimed it, protected, gone, outside its category's folders, path through a symlink) or `✗` (failed, with
 the error). Each category deletes only inside its own folders, whatever the plan says. Worktrees go before their
-main checkout; `git worktree prune` then runs in the main repo.
+main checkout, through `git worktree remove` and then `git worktree prune` in their repo, so the repo forgets them
+too; when git refuses, the worktree stays.
 
 ## 4. Report back
 
@@ -155,9 +163,12 @@ For a scheduler (launchd, cron), with no plan and nobody to ask. It deletes only
 - DerivedData whose checkout just lost its build, or that is orphaned or unused for `--derived-days`;
 - copies of a phone's DB but the newest; signed app copies signed `--days` ago (14), or whose recorded checkout is
   gone and that were not signed in the last `--idle-hours` (a younger copy that records no checkout is left to scan);
-- Kap's temp recordings, as in recordings.
+- Kap's temp recordings, as in recordings;
+- in the pools with `nightly_delete_days`, the linked worktrees scan would offer whole and safe (not ⚠) once idle
+  that many days, through `git worktree remove`. It lists every checkout of those pools it keeps, with the reason.
 
-Each item gets the same re-check as clean. When the processes cannot be read it touches no checkout. It prints what
+Each item gets the same re-check as clean. When the processes or a claims file cannot be read it touches no
+checkout. It prints what
 it did and records the run, so scan says when the last nightly ran. It finds the config the last interactive run
 found: run scan once from the project folder before scheduling it. On macOS, a job launchd starts directly is
 refused `~/Documents`; a small app that holds that permission and runs the script works, and the log line

@@ -4,12 +4,14 @@
     disk_cleanup.py scan [--roots DIR,DIR] [--days 14] [--derived-days 7] [--cache-hours 24] [--plan FILE] […]
     disk_cleanup.py clean --plan FILE (--all-safe | --cat CAT,CAT | --ids 1,4,7-12) [--dry-run]
     disk_cleanup.py nightly [--idle-hours 8] [--dry-run]
+    disk_cleanup.py --config FILE scan|clean|nightly …   (that config file, not the one found from here)
 
 scan only reads: it measures, writes a numbered plan and prints the report. clean deletes only what was picked and
 re-checks each item right before: anything that changed since the scan is skipped, with the reason. nightly runs
 unattended (launchd, cron): with no plan and nobody to ask, it deletes only regenerable output - the build folders of
 idle pool checkouts, DerivedData, the configured device leftovers - and Kap's old temp recordings, each re-checked
-like in clean.
+like in clean. In a pool that opts in with "nightly_delete_days" it also deletes whole the linked worktrees that are
+clean, pushed and idle that long, with `git worktree remove`: their repo stays and makes them again.
 Categories: recordings, checkouts, checkout-build, xcode, gradle, devices, packages, cache (in --all-safe unless
 marked ⚠) and look (only by --ids).
 A folder holding a .disk-cleanup-keep file is never proposed nor deleted, nor is anything under it; when the file
@@ -20,14 +22,16 @@ Config: the "disk_cleanup" block of .claude/config/project.json, the first one f
 that has it; with none (the nightly run starts in /), the one the last run found. All keys optional:
     {"disk_cleanup": {
       "pools": [{"root": "~/work", "checkouts": ["app-[0-9]*", "ws-*/*"], "claims": ".pick/claims.json",
-                 "build_dirs": ["build", ".gradle"]}],
+                 "build_dirs": ["build", ".gradle"], "nightly_delete_days": 7}],
       "video_dirs": [{"path": "~/work/product", "skip": ["assets"]}],
       "signed_apps": "~/.cache/signed-apps", "phone_db_copies": "~/.cache/phones/*/db",
       "measure": ["~/work/.app.git"], "defaults": {"derived_days": 2}}}
 pools: folders of checkouts a script creates and reuses (glob patterns under root). An idle clean one is offered
 whole; its build output goes sooner than other checkouts' (not touched today; 7 days with uncommitted changes).
 claims: a JSON file {"<checkout path>": {"pid": N}}; a live pid reserves that checkout. build_dirs: the only build
-folder names its checkouts lose (default: every name in BUILD_DIRS).
+folder names its checkouts lose (default: every name in BUILD_DIRS). nightly_delete_days: the nightly run deletes the
+pool's linked worktrees that scan would offer whole once idle that many days; never a clone, a main checkout or a bare
+repo. Without it the nightly run deletes no checkout of the pool.
 video_dirs: videos there are offered by number only, `skip` names subfolders left out.
 signed_apps: one folder per signed app copy, named like its checkout or holding a `checkout` file with its path.
 phone_db_copies: folders of DB copies (one folder per copy): all but the newest go.
@@ -241,9 +245,9 @@ def step(msg):
     print(f"· {msg}…", file=sys.stderr, flush=True)
 
 
-def run(cmd, cwd=None, timeout=60):
+def run(cmd, cwd=None, timeout=60, stdin=None):
     try:
-        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, errors="replace", env=GIT_ENV,
+        r = subprocess.run(cmd, cwd=cwd, input=stdin, capture_output=True, text=True, errors="replace", env=GIT_ENV,
                            timeout=timeout)
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -363,12 +367,19 @@ def pools():
     return out
 
 
+def pool_of(d):
+    """The configured pool whose checkout patterns match folder d (the first one), or {}: pools can share a root."""
+    d = Path(d)
+    for pool in CFG.get("pools", []):
+        root = expand(pool["root"])
+        if any(d in root.glob(pattern) for pattern in pool.get("checkouts", [])):
+            return pool
+    return {}
+
+
 def pool_build_dirs(d):
     """The build folder names a pool checkout may lose: its pool's "build_dirs", or every BUILD_DIRS name."""
-    for pool in CFG.get("pools", []):
-        if strictly_inside(d, [expand(pool["root"])]):
-            return set(pool.get("build_dirs", BUILD_DIRS))
-    return BUILD_DIRS
+    return set(pool_of(d).get("build_dirs", BUILD_DIRS))
 
 
 def pool_checkouts():
@@ -531,6 +542,99 @@ def recording_items(args):
 
 # ---------------------------------------------------------------- pool checkouts
 
+IN_PROGRESS = ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG",
+               "sequencer"]
+
+
+def main_of(common):
+    """The main checkout of a git common dir, or the bare repo that is the common dir itself."""
+    return str(Path(common).parent) if Path(common).name == ".git" else str(common)
+
+
+def own_stashes(path, branch):
+    """The stash entries of a worktree's repo (one list for all its worktrees) made in this one, as far as git
+    tells: on a commit its HEAD has been on, or naming its branch. None when git cannot tell."""
+    listing = git(path, "stash", "list", "--format=%P%x09%gs")
+    if listing is None:
+        return None
+    if not listing:
+        return []
+    visited, head = git(path, "log", "-g", "--format=%H", "HEAD"), git(path, "rev-parse", "HEAD")
+    if visited is None or head is None:
+        return None
+    seen = {head, *visited.split()}
+    own = []
+    for ln in listing.splitlines():
+        parents, _, subject = ln.partition("\t")
+        on = re.match(r"(?:WIP on|On) (.+?): ", subject)
+        if parents.split(" ")[0] in seen or branch and on and on.group(1) == branch:
+            own.append(subject)
+    return own
+
+
+# a rebase's own reflog entries: "rebase (pick): …", "rebase -i (finish): …", "pull --rebase (start): …"
+REBASE = re.compile(r"rebase|pull\b[^:]*\(\w+\):")
+# entries that only move HEAD to a commit that exists already; every other one (commit, merge, cherry-pick, revert,
+# am, a rebase's pick…) may have made the commit it points at
+MOVE = re.compile(r"(checkout|reset|[Bb]ranch|clone): |(merge|pull)\b[^:]*: Fast-forward$"
+                  r"|(rebase|pull)\b[^:]*\((start|finish|abort|reset)\):")
+
+
+def patch_ids(path, *commits):
+    """{commit: patch id}; a merge or an empty commit has none. None when git cannot tell."""
+    out = git(path, "log", "--no-walk", "-p", "--no-color", "--no-ext-diff", "--no-textconv", "--format=commit %H",
+              *commits)
+    # --verbatim: without it two commits that differ only in their indentation would be the same patch
+    ids = None if out is None else run(["git", "-C", str(path), "patch-id", "--verbatim"], stdin=out + "\n")
+    return None if ids is None else {c: p for p, c in (ln.split(" ") for ln in ids.splitlines())}
+
+
+def lost_commits(path, gitdir):
+    """The commits a worktree's HEAD reflog made that HEAD, branches and remotes no longer hold: removing the
+    worktree takes their last trace. One that an amend replaced, or that a later rebase copied with the same patch
+    to a commit they hold, is left out. None when the reflog cannot be read or git cannot tell."""
+    try:
+        lines = (gitdir / "logs" / "HEAD").read_text(errors="replace").splitlines()
+    except OSError:
+        return None
+    log = []
+    for ln in filter(None, lines):
+        shas, _, subject = ln.partition("\t")
+        shas = shas.split(" ")
+        if len(shas) < 2:
+            return None
+        log.append((shas[0], shas[1], subject))
+    made, last_rebase = {}, -1
+    for i, (old, new, subject) in enumerate(log):
+        if REBASE.match(subject):
+            last_rebase = i
+        after = log[i + 1][2] if i + 1 < len(log) else ""
+        # "git worktree add" logs the commit it starts on with no message and no commit before it
+        created = not subject and not old.strip("0")
+        # an amended commit is left out: the one that amended it is checked in its turn, and holds what it had
+        if not (MOVE.match(subject) or created or not new.strip("0") or after.startswith("commit (amend)")):
+            made.setdefault(new, i)
+    if not made:
+        return set()
+    out = git(path, "rev-list", *sorted(made), "--not", "--branches", "--remotes", "HEAD")
+    if out is None:
+        return None
+    lost = set(made) & set(out.split())
+    copied = sorted(c for c in lost if made[c] < last_rebase)
+    dates = copied and git(path, "log", "--no-walk", "--format=%at", *copied)
+    if dates:
+        # a rebase keeps the author date: only a held commit with the same one can be a copy
+        dates = set(dates.split())
+        held = git(path, "log", "--no-merges", f"--since={min(map(int, dates)) - DAY}", "--format=%H %at",
+                   "--branches", "--remotes", "HEAD")
+        twins = held and [c for c, at in (ln.split(" ") for ln in held.splitlines()) if at in dates]
+        mine = twins and patch_ids(path, *copied)
+        theirs = mine and patch_ids(path, *twins)
+        if theirs:
+            lost -= {c for c in copied if mine.get(c) in set(theirs.values())}
+    return lost
+
+
 def repo_state(path):
     """What deleting this checkout would lose. None when it is not a git checkout."""
     path = Path(path)
@@ -555,19 +659,41 @@ def repo_state(path):
         blockers.append("git status failed")
     elif status:
         blockers.append(f"{len(status.splitlines())} modified or untracked files")
-    if git(path, "symbolic-ref", "-q", "HEAD") is None:
+    branch = git(path, "symbolic-ref", "-q", "--short", "HEAD")
+    if branch is None:
         # a detached HEAD's commits sit on no branch, in a worktree and in a main checkout alike
         n = git(path, "rev-list", "--count", "HEAD", "--not", "--branches", "--remotes")
         if n is None:
             blockers.append("cannot count the commits on the detached HEAD")
         elif int(n):
             blockers.append(f"{n} commits on a detached HEAD, saved nowhere else")
+    elif worktree:
+        # its branch outlives it in the main repo, but a branch not pushed yet is work going on here
+        n = git(path, "rev-list", "--count", "HEAD", "--not", "--remotes")
+        if n is None:
+            blockers.append("cannot count the commits not pushed")
+        elif int(n):
+            blockers.append(f"{n} commits on {branch} not on any remote")
+    ops = [m for m in IN_PROGRESS if (gitdir / m).exists()]
+    if ops:
+        blockers.append("a git operation in progress (" + ", ".join(ops) + ")")
     linked = []
     if worktree:
-        # Branches and stashes live in the main repo and survive.
+        if (gitdir / "locked").exists():
+            blockers.append("locked (git worktree lock)")
+        # Branches and stashes live in the main repo and survive, but a stash made here is work left here.
+        own = own_stashes(path, branch)
+        if own is None:
+            blockers.append("cannot read the stashes")
+        elif own:
+            blockers.append(f"{len(own)} stashes made here")
+        lost = lost_commits(path, gitdir)
+        if lost is None:
+            blockers.append("cannot read the reflog of its HEAD")
+        elif lost:
+            blockers.append(f"{len(lost)} commits made here and left behind on no branch or remote")
         common = git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
-        # a worktree of a bare repo has the bare repo itself as common dir, not a .git inside a checkout
-        main = (str(Path(common).parent) if Path(common).name == ".git" else common) if common else str(path)
+        main = main_of(common) if common else str(path)
     else:
         urls = [ln.split(" ", 1)[-1] for ln in (git(path, "config", "--get-regexp", r"^remote\..*\.url$") or "").splitlines()]
         local = [u for u in urls if not NETWORK_URL.match(u)]
@@ -657,6 +783,10 @@ def pool_items(states, in_use, days, cwd):
         alive = [w for w in s["linked"] if os.path.realpath(w) not in ok]
         if alive:
             kept_dirs.append((d, "has worktrees in use: " + ", ".join(Path(w).name for w in alive)))
+            continue
+        touched = worked_since(d, time.time() - days * DAY)
+        if touched:
+            kept_dirs.append((d, f"clean, but {short(touched)} changed in the last {days} days"))
             continue
         extras = ignored_extras(d)
         reason = f"{'worktree' if s['worktree'] else 'repo'} clean · idle for {idle_days(s['last']):.0f} days"
@@ -957,11 +1087,12 @@ def look_items(listed=()):
 _PROCESSES = None
 
 
-def processes():
+def processes(fresh=False):
     """Every path a running process has open (cwd included) and every command line; None when lsof or ps cannot
-    run (the Claude Code sandbox refuses ps). Kept for 20 s: one lsof over the system takes a second or two."""
+    run (the Claude Code sandbox refuses ps). Kept for 20 s unless `fresh`: one lsof over the system takes a second
+    or two."""
     global _PROCESSES
-    if _PROCESSES and time.time() - _PROCESSES[0] < 20:
+    if _PROCESSES and time.time() - _PROCESSES[0] < 20 and not fresh:
         return _PROCESSES[1]
     try:
         files = subprocess.run(["lsof", "-w", "-Fcn"], capture_output=True, text=True, errors="replace",
@@ -993,31 +1124,38 @@ def alive(pid):
 
 
 def claimed():
-    """Checkouts a live claim in a pool's claims file reserves: a session works there."""
+    """Checkouts a live claim in a pool's claims file reserves: a session works there. None when a claims file is
+    there but cannot be read: which checkouts it reserves is then unknown."""
     live = set()
     for _, _, claims in pools():
+        if not claims:
+            continue
         try:
-            data = json.loads(claims.read_text()) if claims else {}
+            data = json.loads(claims.read_text())
+        except FileNotFoundError:
+            continue
         except (OSError, ValueError):
-            data = {}
-        live |= {p for p, c in data.items() if isinstance(c, dict) and alive(c.get("pid"))} if isinstance(data, dict) else set()
+            return None
+        if not isinstance(data, dict):
+            return None
+        live |= {p for p, c in data.items() if isinstance(c, dict) and alive(c.get("pid"))}
     return live
 
 
-def held(dirs):
+def held(dirs, fresh=False):
     """The folders a running process holds (an open file, its cwd, or its command line: a build, a daemon, an agent
-    started inside) or a live claim reserves; None when the processes cannot be read."""
-    blob = processes()
-    if blob is None:
+    started inside) or a live claim reserves; None when the processes or a claims file cannot be read."""
+    blob, live = processes(fresh), claimed()
+    if blob is None or live is None:
         return None
-    live = claimed()
     return {str(d) for d in dirs if str(d) in live or re.search(re.escape(str(d)) + r"(?=/|\s|$)", blob)}
 
 
-def busy_now(p):
-    h = held([p])
+def busy_now(p, fresh=False):
+    h = held([p], fresh)
     if h is None:
-        return "cannot read the running processes (run it outside the sandbox)"
+        return ("cannot read the running processes (run it outside the sandbox)" if processes() is None
+                else "cannot read a pool's claims file")
     return "a running process uses it, or a session claimed it" if h else None
 
 
@@ -1076,7 +1214,8 @@ def scan(args):
             states = dict(zip(pool_dirs, pool.map(repo_state, pool_dirs)))
         in_use = held(pool_dirs)
         if in_use is None:
-            print("· running processes not readable here: clean checks them before each delete", file=sys.stderr)
+            print("· running processes or a claims file not readable here: clean checks them before each delete",
+                  file=sys.stderr)
             in_use = set()
         repos, kept_dirs = pool_items(states, in_use, args.pool_days, cwd)
     # only what --all-safe really deletes: a ⚠ checkout stays, so its build output is still offered
@@ -1235,14 +1374,19 @@ def recheck(item):
             return "no longer a git checkout"
         if s["blockers"]:
             return ", ".join(s["blockers"])
+        if s["worktree"] != item["repo"]["worktree"]:
+            return "no longer a worktree" if item["repo"]["worktree"] else "now a worktree"
         if idle_days(s["last"]) < item["days"]:
             return "touched after the scan"
         if s["linked"]:
             return "still has worktrees: " + ", ".join(Path(w).name for w in s["linked"])
+        t = worked_since(p, time.time() - item["days"] * DAY)
+        if t:
+            return f"touched recently ({short(t)})"
         new = set(ignored_extras(p)) - set(item["repo"]["extras"])
         if new:
             return "new ignored files no build brings back: " + ", ".join(sorted(new)[:4])
-        return busy_now(p)  # a pool checkout a session just claimed is clean and idle, and must stay
+        return busy_now(p, fresh=True)  # a pool checkout a session just claimed is clean and idle, and must stay
     return None
 
 
@@ -1278,7 +1422,27 @@ def delete(item):
     if item["kind"] == "dirs":
         left = [f"{short(q)}: {err}" for q in deletable_outputs(item) for err in [remove(q)] if err]
         return "; ".join(left[:3]) or None
+    if item["cat"] == "checkouts" and (Path(item["path"]) / ".git").is_file():
+        return remove_worktree(item["path"])
     return remove(item["path"])
+
+
+def remove_worktree(p):
+    """A linked worktree goes with `git worktree remove`, then prune, so its repo forgets it too. Git refuses one
+    with changes or untracked files, and nothing then deletes it another way."""
+    common = git(p, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if common is None:
+        return "git does not answer"
+    main = main_of(common)
+    try:
+        r = subprocess.run(["git", "-C", main, "worktree", "remove", str(p)], capture_output=True, text=True,
+                           errors="replace", env=GIT_ENV, timeout=900)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return str(e)
+    git(main, "worktree", "prune")
+    if r.returncode:
+        return (r.stderr.strip() or "git worktree remove failed")[-300:]
+    return "not deleted" if os.path.lexists(p) else None
 
 
 def order(item):
@@ -1309,7 +1473,7 @@ def clean(args):
         if missing:
             sys.exit(f"not in the plan: {missing}")
         chosen = [by_id[n] for n in wanted]
-    free_before, denied, mains = disk()[1], False, set()
+    free_before, denied = disk()[1], False
     for item in sorted(chosen, key=order):
         label = f"[{item['id']}] {short(item['path'])}"
         why = recheck(item)
@@ -1321,11 +1485,6 @@ def clean(args):
             err = delete(item)
             denied |= bool(err and "not permitted" in err)
             print(f"  ✗ {label}: {err}" if err else f"  ✓ {label} ({human(item['size'])})")
-            if not err and item.get("repo", {}).get("worktree"):
-                mains.add(item["repo"]["main"])
-    for main in mains:
-        if Path(main).is_dir():
-            git(main, "worktree", "prune")
     if args.dry_run:
         return
     total, free = disk()
@@ -1353,11 +1512,42 @@ def run_item(item, dry_run):
     return not err
 
 
+def nightly_checkouts(states, busy, cwd):
+    """Whole checkouts of the pools that opt in with "nightly_delete_days", and the kept ones with the reason. Only
+    linked worktrees go: their repo stays and makes them again, while a clone takes its history with it. `busy` None:
+    the processes or a claims file cannot be read, so none goes."""
+    items, kept_dirs = [], []
+    for pool in CFG.get("pools", []):
+        days = pool.get("nightly_delete_days")
+        if days is None:
+            continue
+        mine = {d: s for d, s in states.items() if pool_of(d) is pool}
+        if isinstance(days, bool) or not isinstance(days, int) or days < 1:
+            kept_dirs += [(d, "nightly_delete_days is not a whole number of days, at least 1") for d in mine]
+            continue
+        candidates = {}
+        for d, s in mine.items():
+            if s is None:
+                kept_dirs.append((d, "not a git checkout"))
+            elif not s["worktree"]:
+                kept_dirs.append((d, "not a linked worktree: a clone or a main checkout goes only through scan"))
+            elif busy is None:
+                kept_dirs.append((d, "running processes or a claims file not readable"))
+            else:
+                candidates[d] = s
+        found, why = pool_items(candidates, busy or set(), days, cwd)
+        kept_dirs += why
+        for i in found:
+            (items.append(i) if i["auto"] else kept_dirs.append((Path(i["path"]), i["reason"])))
+    return items, kept_dirs
+
+
 def nightly(args):
     """No plan and nobody to ask: only what scan marks safe and no build fails to bring back - the build output of
     pool checkouts idle for --idle-hours that nothing holds, DerivedData that is orphaned, unused or whose checkout
     just lost its build, the configured device leftovers, and Kap's old temp recordings (exports are pasted
-    elsewhere). Each item goes through the same recheck as clean, right before its delete."""
+    elsewhere); in the pools that opt in, their idle linked worktrees whole. Each item goes through the same recheck
+    as clean, right before its delete."""
     print(f"— nightly {time.strftime('%Y-%m-%d %H:%M')}" + (f" · config {short(CONFIG_PATH)}" if CONFIG_PATH else ""),
           flush=True)
     for root, _, _ in pools():
@@ -1371,15 +1561,23 @@ def nightly(args):
     dirs = pool_checkouts()
     with ThreadPoolExecutor(8) as pool:
         states = dict(zip(dirs, pool.map(repo_state, dirs)))
-    busy = held(dirs)
+    cwd = os.path.realpath(os.getcwd())
+    held_now = held(dirs)
+    busy = held_now
     if busy is None:  # nobody to ask and no way to tell who works where: touch no checkout
-        print("  running processes not readable (lsof/ps): checkouts skipped")
+        print("  running processes or a claims file not readable: checkouts skipped")
         busy = {str(d) for d in dirs}
     busy |= {str(d) for d in dirs if kept(d)}
-    builds = pool_builds(states, [], os.path.realpath(os.getcwd()), time.time() - args.idle_hours * 3600,
+    free_before = disk()[1]
+    whole, keep = nightly_checkouts(states, held_now, cwd)
+    if any("nightly_delete_days" in pool for pool in CFG.get("pools", [])):
+        print(f"  {len(whole)} idle worktrees to delete whole, {len(keep)} checkouts kept", flush=True)
+        for d, why in keep:
+            print(f"  – kept {short(d)}: {why}")
+    gone = [i["path"] for i in whole if run_item(i, args.dry_run)]
+    builds = pool_builds(states, gone, cwd, time.time() - args.idle_hours * 3600,
                          midnight(args.dirty_checkout_days - 1), f"clean, idle for {args.idle_hours} h",
                          f"uncommitted changes (they stay), idle for {args.dirty_checkout_days} days", busy)
-    free_before = disk()[1]
     if dirs:
         repos = {str(d) for d, s in states.items() if s}
         print(f"  {len(repos)} checkouts ({len(busy & repos)} in use or protected), {len(builds)} with build output"
@@ -1424,9 +1622,19 @@ def kap_args(p):
 
 
 def main():
-    path, block = load_config()
+    pre = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    pre.add_argument("--config")
+    given = pre.parse_known_args()[0].config
+    if given:
+        path = Path(given).expanduser().resolve()
+        block = read_block(path)
+        if not block:
+            sys.exit(f"{given}: no disk_cleanup block")
+    else:
+        path, block = load_config()
     configure(path, block)
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--config", help="the config file to use, instead of the one found from here (not remembered)")
     sub = ap.add_subparsers(dest="command", required=True)
     s = sub.add_parser("scan", help="measure and write the plan; deletes nothing")
     s.add_argument("--roots", help="comma-separated folders under your home holding your checkouts (default: " +
@@ -1452,7 +1660,8 @@ def main():
     pick.add_argument("--cat", help="recordings,checkouts,checkout-build,xcode,gradle,devices,packages,cache "
                                     "(their safe items)")
     c.add_argument("--dry-run", action="store_true")
-    n = sub.add_parser("nightly", help="unattended: regenerable build output and Kap's old temp recordings")
+    n = sub.add_parser("nightly", help="unattended: regenerable build output, Kap's old temp recordings, idle worktrees "
+                                         "of the pools that opt in")
     n.add_argument("--idle-hours", type=at_least_one, default=8,
                    help="hours a clean pool checkout must be untouched before its build output goes")
     n.add_argument("--days", type=at_least_one, default=14, help="days after which a signed app copy goes, as in scan")
