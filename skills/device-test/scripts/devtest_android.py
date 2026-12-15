@@ -13,9 +13,10 @@ import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from devtest_common import (Blocked, Fail, app_id, cfg, crash_verdict, device_dir, fresh_db_dir, grep_lines, hhmm,
-                            launch_rules, load_json, need, read_since, run, save_json, set_mark, short, source_archive,
-                            stale_reason, text, wait_log, worktree_changed_at)
+from devtest_common import (Blocked, Fail, app_dir, app_id, build_provenance, build_receipt_file, cfg, crash_verdict,
+                            device_dir, file_sha256, fresh_db_dir, grep_lines, hhmm, launch_rules, load_json,
+                            load_receipt, need, provenance, read_since, run, save_json, save_receipt, set_mark, short,
+                            source_archive, stale_reason, text, wait_log, worktree_changed_at)
 
 ALLOW_BUTTONS = ("com.android.permissioncontroller:id/permission_allow_foreground_only_button",
                  "com.android.permissioncontroller:id/permission_allow_button")
@@ -123,8 +124,19 @@ class Android:
         self.serial, self.alias = serial, alias
         self.transport = adb_transport(serial)
         self.dir = device_dir(serial)
-        self.log = self.dir / "app.log"
         self._geometry = None
+
+    @property
+    def data(self) -> Path:
+        """This app's files on this phone; self.dir keeps what belongs to the phone whatever app runs."""
+        return app_dir(self.serial, self.app)
+
+    @property
+    def log(self) -> Path:
+        try:
+            return self.data / "app.log"
+        except Blocked:  # no pack names the app: only the phone's own folder
+            return self.dir / "app.log"
 
     # ------------------------------------------------------------------------------------ adb
 
@@ -183,12 +195,25 @@ class Android:
 
     # ------------------------------------------------------------------------------------ log capture
 
-    def _capture_alive(self) -> bool:
-        pid = load_json(self.dir / "procs.json", {}).get("logcat")
-        if not pid:
-            return False
+    def _is_capture(self, pid) -> bool:
         r = run(["ps", "-p", str(pid), "-o", "command="], text=True)
         return "logcat" in r.stdout and self.transport in r.stdout
+
+    def _capture_alive(self) -> bool:
+        pid = load_json(self.data / "procs.json", {}).get("logcat")
+        return bool(pid) and self._is_capture(pid)
+
+    def _stop_phone_capture(self) -> None:
+        """Stops a capture an older devtest kept per phone, whatever app it followed."""
+        procs = load_json(self.dir / "procs.json", {})
+        pid = procs.pop("logcat", None)
+        if pid:
+            if self._is_capture(pid):
+                try:
+                    os.killpg(int(pid), signal.SIGTERM)
+                except OSError:
+                    pass
+            save_json(self.dir / "procs.json", procs)
 
     def ensure_capture(self) -> None:
         """Stream by uid across app restarts; resume original device timestamps after capture death.
@@ -196,10 +221,13 @@ class Android:
         while the app goes on. -T from the last captured timestamp backfills the device ring buffer.
         Scenarios still require complete step boundaries; ring-buffer loss is never synthesized.
         """
-        if self._capture_alive():
-            return
-        procs = load_json(self.dir / "procs.json", {})
+        self._stop_phone_capture()
         uid = self.uid()
+        if self._capture_alive():
+            if load_json(self.data / "procs.json", {}).get("uid") == uid:
+                return
+            self.stop_capture()  # the app was reinstalled under another uid
+        procs = load_json(self.data / "procs.json", {})
         since = "1"
         if procs.get("logcat") and self.log.exists():
             with self.log.open("rb") as handle:
@@ -209,29 +237,31 @@ class Android:
                 stamp = re.match(r"\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}", line)
                 if stamp:
                     since = stamp.group()
-                    save_json(self.dir / "capture-resume.json", {"at": time.time(), "since": since, "uid": uid,
-                                                               "offset": self.log.stat().st_size})
+                    save_json(self.data / "capture-resume.json", {"at": time.time(), "since": since, "uid": uid,
+                                                                "offset": self.log.stat().st_size})
                     break
         with open(self.log, "a") as f:
             f.write("==== capture %s uid %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), uid))
             f.flush()
             p = subprocess.Popen(["adb", "-s", self.transport, "logcat", "-v", "threadtime", "-T", since, "--uid=%s" % uid],
                                  stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
-        procs["logcat"] = p.pid
-        save_json(self.dir / "procs.json", procs)
+        procs.update(logcat=p.pid, uid=uid)
+        save_json(self.data / "procs.json", procs)
         time.sleep(0.5)
         if p.poll() is not None:
             raise Blocked("logcat --uid did not start on %s: see %s" % (self.alias, self.log))
 
     def stop_capture(self) -> None:
-        procs = load_json(self.dir / "procs.json", {})
+        self._stop_phone_capture()
+        procs = load_json(self.data / "procs.json", {})
         pid = procs.pop("logcat", None)
-        if pid and self._capture_alive():
+        procs.pop("uid", None)
+        if pid and self._is_capture(pid):
             try:
                 os.killpg(int(pid), signal.SIGTERM)
             except OSError:
                 pass
-        save_json(self.dir / "procs.json", procs)
+        save_json(self.data / "procs.json", procs)
 
     # ------------------------------------------------------------------------------------ UI
 
@@ -585,7 +615,7 @@ class Android:
         if restart:
             self.stop()
         self.ensure_capture()
-        set_mark(self.serial, self.log, "launch")
+        set_mark(self.serial, self.log, "launch", app=self.app)
         self.sh("am start -n %s/%s" % (self.app, need("android.activity")))
         deadline, handled = time.time() + timeout, []
         while time.time() < deadline:
@@ -658,7 +688,7 @@ class Android:
         return r.stdout
 
     def write_prefs(self, data: bytes) -> None:
-        tmp = self.dir / "prefs-write.pb"
+        tmp = self.data / "prefs-write.pb"
         tmp.write_bytes(data)
         self.adb("push", str(tmp), "/data/local/tmp/devtest.pb")
         self.sh("chmod 644 /data/local/tmp/devtest.pb")
@@ -684,7 +714,7 @@ class Android:
         """
         db = need("android.db")
         base = db.rsplit("/", 1)[-1]
-        dest = fresh_db_dir(self.dir)
+        dest = fresh_db_dir(self.data)
         for suffix in ("", "-wal", "-shm"):
             name = base + suffix
             r = self.adb("exec-out", "run-as", self.app, "gzip", "-c", db + suffix, binary=True)
@@ -835,7 +865,8 @@ class Android:
                 raise Blocked("the per-app firewall is not available on %s: %s" % (self.alias, short(out, 160)))
             save_json(flag, {"package": self.app})
             return "app cut off the network (per-app firewall)"
-        self.sh("cmd connectivity set-package-networking-enabled true %s" % self.app)
+        for package in dict.fromkeys(p for p in (load_json(flag, {}).get("package"), self.app) if p):
+            self.sh("cmd connectivity set-package-networking-enabled true %s" % package)
         self.sh("cmd connectivity set-chain3-enabled false")
         if flag.exists():
             flag.unlink()
@@ -845,15 +876,15 @@ class Android:
 
     def baa_port(self) -> int:
         from devtest_common import mark_offset
-        line = wait_log(self.log, mark_offset(self.serial, self.log, "launch"), "baa", 10)
+        line = wait_log(self.log, mark_offset(self.serial, self.log, "launch", app=self.app), "baa", 10)
         m = re.search(r"ws://127\.0\.0\.1:(\d+)/baa", line)
         if not m:
             raise Blocked("no 'Baa started' line since the last launch: this build has no baa driver")
-        cache = load_json(self.dir / "baa.json", {})
+        cache = load_json(self.data / "baa.json", {})
         if cache.get("device_port") == m.group(1) and cache.get("pid") == self.pid():
             return int(cache["host_port"])
         host = self.adb("forward", "tcp:0", "tcp:%s" % m.group(1)).stdout.strip()
-        save_json(self.dir / "baa.json", {"device_port": m.group(1), "host_port": host, "pid": self.pid()})
+        save_json(self.data / "baa.json", {"device_port": m.group(1), "host_port": host, "pid": self.pid()})
         return int(host)
 
     # ------------------------------------------------------------------------------------ build
@@ -889,8 +920,10 @@ class Android:
             if sdk.is_dir():
                 env["ANDROID_HOME"] = str(sdk)
         self.wait_other_gradle(top)
-        log = self.dir / ("build-%s.log" % top.name)
+        receipt_file = build_receipt_file(self.data, top)
+        log = receipt_file.with_suffix(".log")
         started = time.time()
+        source = provenance(top)
         command, apk = need("android.build"), top / need("android.apk")
         with open(log, "w") as f:
             code = subprocess.call(command, shell=isinstance(command, str), cwd=str(top / (cfg("android.build_dir") or ".")),
@@ -907,9 +940,10 @@ class Android:
         # An up-to-date Gradle build keeps the APK's old mtime,
         # even after checkout-only/doc changes. Record when Gradle checked its inputs; changes
         # during/after that build still make build_info stale. Keep the receipt outside the worktree.
-        save_json(self.dir / ("build-%s.json" % top.name), {
+        save_json(receipt_file, {
             "worktree": str(top), "build_started_at": started, "apk_mtime": apk.stat().st_mtime,
-            "commit": archive["commit"][:10] if archive else run(["git", "-C", str(top), "rev-parse", "--short", "HEAD"], text=True).stdout.strip()})
+            "commit": archive["commit"][:10] if archive else run(["git", "-C", str(top), "rev-parse", "--short", "HEAD"], text=True).stdout.strip(),
+            "artifact_sha256": file_sha256(apk), **build_provenance(source, provenance(top))})
         return "BUILD SUCCESSFUL in %.1f min: %s" % ((time.time() - started) / 60, apk)
 
     def install(self, top: Path) -> str:
@@ -927,20 +961,50 @@ class Android:
         self.stop_capture()
         archive = source_archive(top)
         commit = archive["commit"][:10] if archive else run(["git", "-C", str(top), "rev-parse", "--short", "HEAD"], text=True).stdout.strip()
-        receipt = load_json(self.dir / ("build-%s.json" % top.name), {})
-        checked_at = (receipt.get("build_started_at", 0) if receipt.get("worktree") == str(top)
-                      and receipt.get("commit") == commit and receipt.get("apk_mtime") == apk.stat().st_mtime else 0)
-        save_json(self.dir / "installed.json", {"worktree": str(top), "commit": commit, "apk_mtime": apk.stat().st_mtime,
-                                                "build_started_at": checked_at,
-                                                "installed_at": time.time(), "update_time": self.update_time()})
+        receipt = load_json(build_receipt_file(self.data, top), {})
+        digest = file_sha256(apk)
+        built = (receipt.get("worktree") == str(top) and receipt.get("commit") == commit
+                 and receipt.get("apk_mtime") == apk.stat().st_mtime and receipt.get("artifact_sha256") == digest)
+        seen = self.read_back()
+        save_receipt(self.serial, self.app, {
+            "worktree": str(top), "commit": commit, "apk_mtime": apk.stat().st_mtime,
+            "build_started_at": receipt.get("build_started_at", 0) if built else 0,
+            "installed_at": time.time(), "update_time": seen["update_time"] or "",
+            "app_id": self.app, "device_id": self.serial, "version_code": seen["version_code"],
+            "version_name": seen["version_name"], "artifact_sha256": digest,
+            "source_sha": receipt.get("source_sha") if built else None, "clean": receipt.get("clean") if built else None,
+            **({"diff_sha256": receipt["diff_sha256"]} if built and receipt.get("diff_sha256") else {}),
+            "provenance": "devtest" if built and receipt.get("source_sha") else "unknown"})
         return "installed %s (%s, apk %s) on %s" % (top.name, commit, hhmm(apk.stat().st_mtime), self.alias)
 
     def update_time(self) -> str:
         m = re.search(r"lastUpdateTime=([^\n]+)", self.sh("dumpsys package %s | grep -m1 lastUpdateTime" % self.app))
         return m.group(1).strip() if m else ""
 
+    def read_back(self) -> dict:
+        """What the phone reports about the installed app: version, last update and the digest of its single APK."""
+        info = self.sh("dumpsys package %s | grep -E 'versionCode=|versionName=|lastUpdateTime='" % self.app)
+        field = lambda rx: (re.search(rx, info) or [None, None])[1]
+        paths = [l[len("package:"):].strip() for l in self.sh("pm path %s" % self.app).splitlines()
+                 if l.startswith("package:")]
+        update_time, digest = (field(r"lastUpdateTime=([^\n]+)") or "").strip() or None, None
+        if len(paths) == 1:
+            # The APK at one path cannot change without a new lastUpdateTime: hash it once per install.
+            cache = load_json(self.data / "apk-digest.json", {})
+            if update_time and cache.get("path") == paths[0] and cache.get("update_time") == update_time:
+                digest = cache.get("sha256")
+            else:
+                m = re.match(r"([0-9a-f]{64})\b", self.sh("sha256sum %s" % shlex.quote(paths[0]), timeout=300))
+                digest = m.group(1) if m else None
+                if digest and update_time:
+                    save_json(self.data / "apk-digest.json", {"path": paths[0], "update_time": update_time,
+                                                              "sha256": digest})
+        return {"app_id": self.app, "update_time": update_time,
+                "version_code": field(r"versionCode=(\d+)"), "version_name": (field(r"versionName=([^\n]+)") or "").strip() or None,
+                "apk_paths": paths, "artifact_sha256": digest}
+
     def build_info(self, top: Path) -> str:
-        rec = load_json(self.dir / "installed.json", None)
+        rec = load_receipt(self.serial, self.app) or None
         actual = self.update_time()
         if not actual:
             raise Blocked("%s is not installed on %s" % (self.app, self.alias))

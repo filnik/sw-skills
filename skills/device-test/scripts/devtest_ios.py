@@ -8,6 +8,7 @@ import contextlib
 import io
 import json
 import os
+import plistlib
 import re
 import socket
 import sys
@@ -17,9 +18,10 @@ import urllib.error
 from pathlib import Path
 
 import devtest_wda as idev
-from devtest_common import (Blocked, Fail, app_id, cfg, crash_verdict, device_dir, fresh_db_dir, hhmm, hook, launch_rules,
-                            load_json, mark_offset, need, read_since, run, save_json, set_mark, short, source_archive,
-                            stale_reason, text, wait_log, worktree_changed_at)
+from devtest_common import (Blocked, Fail, app_dir, app_id, build_provenance, build_receipt_file, cfg, crash_verdict,
+                            device_dir, fresh_db_dir, hhmm, hook, launch_rules, load_json, load_receipt, mark_offset,
+                            need, provenance, read_since, run, save_json, save_receipt, set_mark, short, source_archive,
+                            stale_reason, text, tree_sha256, wait_log, worktree_changed_at)
 
 STATE_RUNNING = {1: "not running", 2: "suspended", 3: "background", 4: "foreground"}
 
@@ -57,6 +59,11 @@ class IOS:
     @property
     def app(self) -> str:
         return app_id("ios")
+
+    @property
+    def data(self) -> Path:
+        """This app's files on this phone; self.dir keeps what belongs to the phone whatever app runs."""
+        return app_dir(self.udid, self.app)
 
     # ------------------------------------------------------------------------------------ WDA
 
@@ -469,7 +476,7 @@ class IOS:
         rules, env = launch_rules("ios"), env or cfg("default_env")
         self.ensure_wda()
         self.sid()  # a session created after the launch would relaunch the app and detach the console
-        since = set_mark(self.udid, self.log, "launch")
+        since = set_mark(self.udid, self.log, "launch", app=self.app)
         started = time.time()
         if restart or self.app_state() < 3:
             idev.spawn(self.ch, "console", ["xcrun", "devicectl", "device", "process", "launch", "--device", self.udid,
@@ -573,7 +580,7 @@ class IOS:
 
     def prefs_bytes(self) -> bytes:
         """Use a fresh transfer path for each settings snapshot."""
-        with tempfile.TemporaryDirectory(prefix="prefs-read-", dir=self.dir) as folder:
+        with tempfile.TemporaryDirectory(prefix="prefs-read-", dir=self.data) as folder:
             dest = Path(folder) / "settings.pb"
             if not self._copy_from(need("ios.prefs"), dest):
                 raise Blocked("cannot copy %s off %s" % (cfg("ios.prefs"), self.alias))
@@ -582,7 +589,7 @@ class IOS:
     def write_prefs(self, data: bytes) -> None:
         """devicectl skips unmodified files: a same-size edit was read back unchanged until the source files got
         distinct modification times."""
-        with tempfile.TemporaryDirectory(prefix="prefs-write-", dir=self.dir) as folder:
+        with tempfile.TemporaryDirectory(prefix="prefs-write-", dir=self.data) as folder:
             src = Path(folder) / "settings.pb"
             src.write_bytes(data)
             modified = max(time.time() + 2, getattr(self, "_prefs_transfer_mtime", 0) + 2)
@@ -598,7 +605,7 @@ class IOS:
         DB first with -shm gave "database disk image is malformed" mid-upload."""
         db = need("ios.db")
         name = db.rsplit("/", 1)[-1]
-        dest = fresh_db_dir(self.dir)
+        dest = fresh_db_dir(self.data)
         for suffix in ("-wal", ""):
             self._copy_from(db + suffix, dest / (name + suffix))
         if not (dest / name).exists():
@@ -611,10 +618,10 @@ class IOS:
         SQLite would replay the old WAL's frames over the new file at the next open), the -shm too (SQLite resets it
         anyway on a first open); only then the DB itself."""
         db = need("ios.db")
-        empty = self.dir / "empty-file"
+        empty = self.data / "empty-file"
         empty.write_bytes(b"")
         r = self._devicectl_copy("to", str(empty), db + "-wal")
-        back = self.dir / "wal-check"
+        back = self.data / "wal-check"
         back.unlink(missing_ok=True)
         if r.returncode != 0 or not self._copy_from(db + "-wal", back) or back.stat().st_size:
             raise Blocked("the phone's %s-wal could not be emptied (%s): DB not written; if the WAL did "
@@ -672,11 +679,11 @@ class IOS:
     # ------------------------------------------------------------------------------------ baa
 
     def baa_port(self) -> int:
-        line = wait_log(self.log, mark_offset(self.udid, self.log, "launch"), "baa", 10)
+        line = wait_log(self.log, mark_offset(self.udid, self.log, "launch", app=self.app), "baa", 10)
         m = re.search(r"ws://127\.0\.0\.1:(\d+)/baa", line)
         if not m:
             raise Blocked("no 'Baa started' line since the last launch: is this a Debug build with baa?")
-        cache = load_json(self.dir / "baa.json", {})
+        cache = load_json(self.data / "baa.json", {})
         pids = idev.load_pids(self.ch)
         if cache.get("device_port") == m.group(1) and idev.alive(pids.get("baa-forward")):
             return int(cache["host_port"])
@@ -687,7 +694,7 @@ class IOS:
         idev.spawn(self.ch, "baa-forward", [sys.executable, str(Path(idev.__file__).resolve()), "--udid", self.udid, "_forward",
                                             "--local", str(host), "--remote", m.group(1)], self.ch.logs / "baa-forward.log")
         time.sleep(0.5)
-        save_json(self.dir / "baa.json", {"device_port": m.group(1), "host_port": host})
+        save_json(self.data / "baa.json", {"device_port": m.group(1), "host_port": host})
         return host
 
     def stop_tools(self) -> str:
@@ -703,35 +710,84 @@ class IOS:
     def _ns(self, top: Path):
         return argparse.Namespace(worktree=str(top), app=None, udid=self.udid)
 
+    @staticmethod
+    def _bundle(app: Path) -> dict:
+        try:
+            info = plistlib.loads((app / "Info.plist").read_bytes())
+        except (OSError, ValueError, plistlib.InvalidFileException):
+            info = {}
+        return {"bundle_id": info.get("CFBundleIdentifier"), "version": info.get("CFBundleShortVersionString"),
+                "build": info.get("CFBundleVersion")}
+
+    @staticmethod
+    def _commit(top: Path) -> str:
+        archive = source_archive(top)
+        return archive["commit"][:10] if archive else run(
+            ["git", "-C", str(top), "rev-parse", "--short", "HEAD"], text=True).stdout.strip()
+
     def build(self, top: Path) -> str:
         buf = io.StringIO()
+        started, source, commit = time.time(), provenance(top), self._commit(top)
         try:
             with contextlib.redirect_stdout(buf):
                 idev.cmd_build(self._ns(top))
                 idev.cmd_sign(self._ns(top))
         except idev.Fail as e:
             raise Blocked("%s %s" % (short(buf.getvalue(), 600), e))
+        app = idev.signed_app(top)
+        save_json(build_receipt_file(self.data, top), {"worktree": str(top), "build_started_at": started, "commit": commit,
+                                                       "artifact_sha256": tree_sha256(app), **self._bundle(app),
+                                                       **build_provenance(source, provenance(top))})
         return buf.getvalue().strip().splitlines()[0] if buf.getvalue().strip() else "built"
 
     def install(self, top: Path) -> str:
+        app = idev.signed_app(top)
+        made_from = app.parent / "checkout"
+        if made_from.is_file() and made_from.read_text().strip() != str(top):
+            raise Blocked("%s holds the build of %s, another checkout named %s: run `build` here again" % (
+                app.parent, made_from.read_text().strip(), top.name))
         buf = io.StringIO()
         try:
             with contextlib.redirect_stdout(buf):
                 idev.cmd_install(self._ns(top))
         except idev.Fail as e:
             raise Blocked(str(e))
-        app = idev.signed_app(top)
         binary = app / (cfg("ios.debug_binary") or "-")  # a Debug build's code is in this file, not in the executable
         mtime = (binary if binary.exists() else app).stat().st_mtime
-        archive = source_archive(top)
-        commit = archive["commit"][:10] if archive else run(
-            ["git", "-C", str(top), "rev-parse", "--short", "HEAD"], text=True).stdout.strip()
-        save_json(self.dir / "installed.json", {"worktree": str(top), "commit": commit, "app_mtime": mtime,
-                                                "installed_at": time.time()})
+        commit, digest = self._commit(top), tree_sha256(app)
+        receipt = load_json(build_receipt_file(self.data, top), {})
+        built = (receipt.get("worktree") == str(top) and receipt.get("commit") == commit
+                 and receipt.get("artifact_sha256") == digest)
+        try:
+            seen = self.read_back()
+        except Blocked:
+            seen = {}
+        save_receipt(self.udid, self.app, {
+            "worktree": str(top), "commit": commit, "app_mtime": mtime, "installed_at": time.time(),
+            "app_id": self.app, "device_id": self.udid, **self._bundle(app), "artifact_sha256": digest,
+            "install_url": seen.get("install_url"),
+            "source_sha": receipt.get("source_sha") if built else None, "clean": receipt.get("clean") if built else None,
+            **({"diff_sha256": receipt["diff_sha256"]} if built and receipt.get("diff_sha256") else {}),
+            "provenance": "devtest" if built and receipt.get("source_sha") else "unknown"})
         return "installed %s (%s, built %s) on %s" % (top.name, commit, hhmm(mtime), self.alias)
 
+    def read_back(self) -> dict:
+        """What the phone reports about the installed app (devicectl): version, build and the folder it was installed
+        in, which changes with every install."""
+        with tempfile.TemporaryDirectory(prefix="apps-", dir=self.data) as folder:
+            out = Path(folder) / "apps.json"
+            r = run(["xcrun", "devicectl", "device", "info", "apps", "--device", self.udid, "--bundle-id", self.app,
+                     "--json-output", str(out)], timeout=90, text=True)
+            apps = (load_json(out, {}).get("result") or {}).get("apps") or []
+        found = [a for a in apps if a.get("bundleIdentifier") == self.app]
+        if not found:
+            raise Blocked("%s is not installed on %s, or devicectl could not tell: %s" % (
+                self.app, self.alias, short(text(r)) if r.returncode else "no such app"))
+        return {"app_id": self.app, "version": found[0].get("version"), "build": found[0].get("bundleVersion"),
+                "install_url": found[0].get("url"), "artifact_sha256": None}
+
     def build_info(self, top: Path) -> str:
-        rec = load_json(self.dir / "installed.json", None)
+        rec = load_receipt(self.udid, self.app) or None
         why = stale_reason(rec, top, worktree_changed_at(top))
         if why:
             raise Blocked("%s: %s" % (self.alias, why))

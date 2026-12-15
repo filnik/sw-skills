@@ -233,14 +233,21 @@ never leaves your machine:
     hooks.py       optional: what config cannot say (how a feature flag is stored, how to clean test data)
     runner.md      optional: your app's and phones' quirks, read by the runner after the engine's `runner.md`
 
-With one pack the engine loads it; with several, name one in the project's `.claude/config/project.json`:
+With one pack that lists no `repos` the engine loads it; with several, give each its `repos` in `pack.json`, and the
+engine loads the one that lists the `origin` of the worktree (`--worktree`, or the current folder):
+
+    { "repos": ["owner/myapp"] }
+
+Or name one in the project's `.claude/config/project.json`, which wins over `repos`:
 
     { "device_test": { "pack": "myapp" } }
 
-Any other key of that `device_test` block overrides the same key of `pack.json`. Without a pack the engine still
-lists phones, holds leases, lints and scaffolds, and says that it has no app constants; a command that needs one
-answers BLOCKED with the missing key (`android.package`, `ios.bundle_id`…). `examples/open-app.py` is a scenario
-that needs only those ids: copy it to start.
+Any other key of that `device_test` block overrides the same key of `pack.json`. When packs exist and none fits, the
+engine still lists phones, holds leases and runs the commands that need only the phone; every other command, `lint`
+included, answers BLOCKED and names the packs. With no pack at all it still lists phones, holds leases, lints and
+scaffolds, and says that it has no app constants; a command that needs one answers BLOCKED with the missing key
+(`android.package`, `ios.bundle_id`…). `examples/open-app.py` is a scenario that needs only those ids: copy it to
+start.
 
 The skill writes the plan and hands it to the plugin's agent `dev:device-tester` (Sonnet), or to the runner your
 project playbook names; the runner calls `devtest` and returns only the verdict table, so the phone output never

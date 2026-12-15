@@ -52,13 +52,42 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-if "--worktree" in sys.argv[1:-1]:  # the project config is looked up from the worktree, before the pack loads
-    os.environ["DEVTEST_WORKTREE"] = sys.argv[sys.argv.index("--worktree") + 1]
 
-from devtest_common import (ACCESSORIES, DEFAULT_FOR, DEVICES, Blocked, Fail, check_lease, decode_prefs, encode_string_pref,  # noqa: E402
+
+def top_options(parser, aliases=()):
+    """The options before the command, declared once: both parsers then accept the same forms and abbreviations."""
+    parser.add_argument("--device", help="a pack alias (%s), a serial or a UDID (default $DEVTEST_DEVICE)" % (
+        ", ".join(aliases) or "none configured"))
+    parser.add_argument("--worktree", help="the app's worktree (default: git top of cwd)")
+    parser.add_argument("--owner", help="who holds the lease (default $DEVTEST_OWNER); pass it on every call")
+
+
+class EarlyParser(argparse.ArgumentParser):
+    def error(self, message):
+        raise ValueError(message)
+
+
+def asked_worktree(argv):
+    """--worktree as main() will parse it: the pack is chosen from it when devtest_common is imported."""
+    early = EarlyParser(add_help=False)
+    top_options(early)
+    early.add_argument("command", nargs=argparse.REMAINDER)
+    try:
+        return early.parse_known_args(argv)[0].worktree
+    except ValueError:  # main() reports it
+        return None
+
+
+if asked := asked_worktree(sys.argv[1:]):
+    os.environ["DEVTEST_WORKTREE"] = str(Path(asked).expanduser().resolve())
+
+from devtest_common import (ACCESSORIES, DEFAULT_FOR, DEVICES, PACK_ERROR, PACK_TOP, Blocked, Fail, app_of, check_lease, decode_prefs, encode_string_pref,  # noqa: E402
                             format_prefs, grep_lines, hook, lease_acquire, lease_release, lease_status, mark_offset, need,
                             owner, pack_dir, read_since, release_taken, resolve, run, say, set_mark, short, sqlite_query, current_lease,
                             wait_log, worktree)
+
+# Commands that work on the phone whatever app it tests: they run when no pack fits the worktree.
+PHONE_LEVEL = ("devices", "lease", "wda", "shot", "ui", "net", "logs", "mark", "wait-log")
 
 
 def plugged(dev) -> None:
@@ -103,9 +132,10 @@ def default_phones(platform) -> list:
 
 def cmd_devices(_a) -> None:
     from devtest_common import PACK, PACKS
-    print("(pack: %s)" % PACK if PACK else "(no pack loaded, so no app constants and no phone aliases: %s)" % (
-        "name one of the packs in device_test.pack of .claude/config/project.json" if any(PACKS.glob("*/pack.json"))
-        else "add packs/<name>/pack.json, see SKILL.md"), file=sys.stderr)
+    print("(pack: %s)" % PACK if PACK else "(no pack loaded, so no app constants: %s)" % PACK_ERROR if PACK_ERROR
+          else "(no pack loaded, so no app constants and no phone aliases: %s)" % (
+              "name one of the packs in device_test.pack of .claude/config/project.json" if any(PACKS.glob("*/pack.json"))
+              else "add packs/<name>/pack.json, see SKILL.md"), file=sys.stderr)
     lines = run(["adb", "devices"], text=True).stdout.splitlines()[1:]
     serials = {l.split()[0] for l in lines if l.endswith("device")}
     try:
@@ -135,10 +165,7 @@ def cmd_devices(_a) -> None:
 
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--device", help="a pack alias (%s), a serial or a UDID (default $DEVTEST_DEVICE)" % (
-        ", ".join(DEVICES) or "none configured"))
-    p.add_argument("--worktree", help="the app's worktree (default: git top of cwd)")
-    p.add_argument("--owner", help="who holds the lease (default $DEVTEST_OWNER); pass it on every call")
+    top_options(p, DEVICES)
     sub = p.add_subparsers(dest="cmd", required=True)
     sp = sub.add_parser("devices")
     sp.add_argument("--json", action="store_true", help="phones, leases, holder sessions and plug-in requests")
@@ -234,7 +261,19 @@ def main() -> int:
         return 2
 
 
+def check_pack_folder(a) -> None:
+    """The pack was chosen before the arguments were parsed: stop when the command works on another folder."""
+    if not a.worktree and a.cmd in PHONE_LEVEL:
+        return
+    top = Path(a.worktree or os.getcwd()).expanduser().resolve()
+    if top != PACK_TOP:
+        raise Blocked("the pack was chosen from %s, but the command works on %s: pass --worktree" % (PACK_TOP, top))
+
+
 def dispatch(a) -> int:
+    check_pack_folder(a)
+    if PACK_ERROR and a.cmd not in PHONE_LEVEL:
+        raise Blocked(PACK_ERROR)
     if a.cmd == "devices":
         if a.json:
             import json
@@ -367,20 +406,20 @@ def dispatch(a) -> int:
         dev.stop()
         say("stopped")
     elif c == "crash-check":
-        dev.crash_check(mark_offset(ident, dev.log, a.since))
+        dev.crash_check(mark_offset(ident, dev.log, a.since, app=app_of(dev)))
         say("app running")
     elif c == "mark":
-        say("mark %s at %d" % (a.name, set_mark(ident, dev.log, a.name)))
+        say("mark %s at %d" % (a.name, set_mark(ident, dev.log, a.name, app=app_of(dev))))
     elif c == "logs":
         if dev.platform == "android":
             dev.ensure_capture()
-        hits = grep_lines(read_since(dev.log, mark_offset(ident, dev.log, a.since)), a.pattern)
+        hits = grep_lines(read_since(dev.log, mark_offset(ident, dev.log, a.since, app=app_of(dev))), a.pattern)
         for l in hits[-a.tail:]:
             print(short(l, 260))
         if not hits:
             say("no lines match %s" % a.pattern)
     elif c == "wait-log":
-        line = wait_log(dev.log, mark_offset(ident, dev.log, a.since), a.pattern, a.timeout)
+        line = wait_log(dev.log, mark_offset(ident, dev.log, a.since, app=app_of(dev)), a.pattern, a.timeout)
         if not line:
             raise Fail("no log /%s/ within %ds" % (a.pattern, a.timeout))
         say(short(line, 260))

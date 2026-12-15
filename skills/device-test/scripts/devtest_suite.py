@@ -21,7 +21,7 @@ import threading
 import time
 from pathlib import Path
 
-from devtest_common import RUNS, Blocked, check_lease, pack_dir, resolve, say
+from devtest_common import RUNS, Blocked, check_lease, pack_apps, pack_dir, resolve, say
 from devtest_scenario import LEDGER, build_id
 
 HERE = Path(__file__).resolve().parent
@@ -107,11 +107,15 @@ def run(name: str, phones: list, top: Path, owner: str, tiers=None) -> int:
 
 # ------------------------------------------------------------------------------------------------ report
 
-def entries(build=None) -> list:
+def entries(build=None, apps=None) -> list:
+    """Ledger rows of this build, of the app under test ({platform: package or bundle id}, the pack's by default):
+    a row written before rows named their app is kept."""
     if not LEDGER.exists():
         return []
+    apps = pack_apps() if apps is None else apps
     rows = [json.loads(l) for l in LEDGER.read_text().splitlines() if l.strip()]
-    return [r for r in rows if build is None or r.get("build", "").split("+")[0] == build.split("+")[0]]
+    return [r for r in rows if (build is None or r.get("build", "").split("+")[0] == build.split("+")[0])
+            and (not r.get("app_id") or not apps.get(r.get("platform")) or r["app_id"] == apps[r["platform"]])]
 
 
 def verdicts(entries) -> tuple:

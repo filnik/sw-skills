@@ -4,7 +4,7 @@ leased by the same owner, is its colleague: a Driver kept for the whole run."""
 import threading
 import time
 
-from devtest_common import DEVICES, LEASES, Blocked, Fail, cfg, current_lease, load_json, owner, resolve
+from devtest_common import DEVICES, LEASES, Blocked, Fail, cfg, current_lease, load_receipt, owner, resolve
 
 from . import state
 
@@ -46,7 +46,7 @@ def colleague(d, alias=None, require_current_build=True):
     if require_current_build:
         info = dev.build_info(d.top)
     else:  # the colleague only occupies some hardware: its build is not the build under test
-        receipt = load_json(dev.dir / "installed.json", {})
+        receipt = load_receipt(getattr(dev, "serial", None) or dev.udid, dev.app)
         info = "occupancy peer only; installed receipt=" + str(receipt)
     x = Driver(dev, d.top, d.evidence.parent / ("peer-" + dev.alias), {})
     dev.flow = {}

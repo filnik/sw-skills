@@ -41,8 +41,9 @@ import time
 import traceback
 from pathlib import Path
 
-from devtest_common import (RUNS, Blocked, Fail, decode_prefs, encode_string_pref, format_prefs, grep_lines, hook, need,
-                            read_since, short, source_archive, sqlite_query, wait_log)
+from devtest_common import (RUNS, Blocked, Fail, app_of, decode_prefs, device_ident, encode_string_pref, format_prefs,
+                            grep_lines, hook, install_record, lease_snapshot, need, read_since, short, source_archive,
+                            same_install, sqlite_query, wait_log)
 
 
 class ScenarioError(Exception):
@@ -447,9 +448,10 @@ def wda_restarts(dev) -> int:
     return sum(getattr(x, "wda_restarts", 0) for x in [dev] + ([colleague.dev] if colleague else []))
 
 
-def run_once(sc: Scenario, dev, top: Path, run_dir: Path, verbose: bool) -> dict:
-    """Runs pre + steps on one device. Returns {status, failed_step, lines, criteria}."""
-    ledger, lines = {}, []
+def run_once(sc: Scenario, dev, top: Path, run_dir: Path, verbose: bool, frame: bool = False) -> dict:
+    """Runs pre + steps on one device. Returns {status, failed_step, lines, criteria, plan, step_results} and, with
+    frame and a PASS, the final screen shot before the post step ({frame, frame_sha256})."""
+    ledger, lines, verdict_of = {}, [], {}
     dev.flow, dev.last_launch = {}, None  # flows' per-run state: every run starts clean
     dev.ui_dump_count, dev.ui_dump_seconds, dev.ui_dumps_by_helper = 0, 0.0, {}
     steps = [s for s in sc.steps if dev.platform in s["platforms"]]
@@ -474,6 +476,7 @@ def run_once(sc: Scenario, dev, top: Path, run_dir: Path, verbose: bool) -> dict
                 else:
                     results.setdefault(c, "PASS")
             s["ran"] = True
+            verdict_of[label] = "PASS"
         except Exception as e:
             if isinstance(e, Blocked):
                 kind = "BLOCKED"
@@ -507,8 +510,16 @@ def run_once(sc: Scenario, dev, top: Path, run_dir: Path, verbose: bool) -> dict
             for c in s["covers"]:
                 results[c] = kind
             s["ran"] = True
+            verdict_of[label] = kind
             status, failed_step, reason = kind, label, short(str(e), 200)
             break
+    shot = {}
+    if frame and status == "PASS" and hasattr(dev, "shot"):
+        try:
+            final = dev.shot(_evidence_dir(run_dir, dev) / "final.png")
+            shot = {"frame": final.name, "frame_sha256": hashlib.sha256(final.read_bytes()).hexdigest()}
+        except Exception as e:  # the verdict stands without its picture
+            lines.append("  ! final screenshot failed: %s" % short(str(e), 300))
     if sc.post_fn:
         d = Driver(dev, top, run_dir / dev.alias, {})
         try:
@@ -548,8 +559,7 @@ def run_once(sc: Scenario, dev, top: Path, run_dir: Path, verbose: bool) -> dict
                                                sorted(dev.ui_dumps_by_helper.items(), key=lambda kv: -kv[1][1])},
                "baa_navigation": dev.flow.get("baa_navigation", {}),
                "ui_navigation_forced": os.environ.get("DEVTEST_UI_NAV") == "1"}
-    evidence = run_dir / dev.alias
-    evidence.mkdir(parents=True, exist_ok=True)
+    evidence = _evidence_dir(run_dir, dev)
     (evidence / "metrics.json").write_text(json.dumps(metrics, indent=2) + "\n")
     nav_baa = metrics["baa_navigation"]
     lines.append("  metrics: %.1fs · %d UI dumps (%.0fs) · baa navigation %d/%d · %d baa→ui fallbacks" %
@@ -558,8 +568,17 @@ def run_once(sc: Scenario, dev, top: Path, run_dir: Path, verbose: bool) -> dict
     if metrics["uiautomator_dumps_by_helper"]:
         lines.append("  dumps by helper: " + " · ".join("%s %d (%.0fs)" % (k, v["dumps"], v["seconds"]) for k, v in
                                                        list(metrics["uiautomator_dumps_by_helper"].items())[:6]))
+    rows = [{"id": label, "action": s["title"], "covers": list(s["covers"]), "scenario": sc.title} for label, s in plan]
     return {"status": status, "failed_step": failed_step, "reason": reason, "lines": lines, "criteria": results,
-            "steps": len(plan), "duration": time.time() - started}
+            "steps": len(plan), "duration": time.time() - started, "plan": rows,
+            "step_results": [dict(r, verdict=verdict_of.get(r["id"], "NOT RUN")) for r in rows],
+            **(shot if status == "PASS" else {})}
+
+
+def _evidence_dir(run_dir: Path, dev) -> Path:
+    evidence = run_dir / dev.alias
+    evidence.mkdir(parents=True, exist_ok=True)
+    return evidence
 
 
 def criteria_line(sc: Scenario, results: dict) -> str:
@@ -578,6 +597,20 @@ def build_id(top: Path) -> str:
         return subprocess.run(["git", "-C", str(top), *a], capture_output=True, text=True, timeout=20).stdout.strip()
     sha = git("rev-parse", "--short=10", "HEAD") or "unknown"
     return sha + ("+dirty" if git("status", "--porcelain", "--untracked-files=no") else "")
+
+
+def claim_run_dir(stem: str) -> Path:
+    """A new folder for this run: another run of the same scenario started in the same second (another session's
+    or another app's) moves to the next second instead of sharing its evidence."""
+    at = time.time()
+    RUNS.mkdir(parents=True, exist_ok=True)
+    while True:
+        run_dir = RUNS / ("%s-%s" % (time.strftime("%Y%m%d-%H%M%S", time.localtime(at)), stem))
+        try:
+            run_dir.mkdir()
+            return run_dir
+        except FileExistsError:
+            at += 1
 
 
 def record(entry: dict) -> None:
@@ -635,7 +668,7 @@ def run_scenario(path: Path, devices: list, top: Path, repeat: int, expect_fail,
         sc.select(only, skip)
     if tags_check:
         preflight_tags(top, path, strict=expect_fail is None)
-    run_dir = RUNS / ("%s-%s" % (time.strftime("%Y%m%d-%H%M%S"), path.stem))
+    run_dir = claim_run_dir(path.stem)
     build = build_id(top)
     # The scenario's version: a verdict from before a fix to the scenario is superseded in `suite report`.
     scenario_sha = hashlib.sha1(path.read_bytes()).hexdigest()[:10]
@@ -650,6 +683,11 @@ def run_scenario(path: Path, devices: list, top: Path, repeat: int, expect_fail,
                 "passed": sum(1 for r in outcomes if r["status"] == "PASS"),
                 "duration": round(sum(r["duration"] for r in outcomes)), "failed_step": last.get("failed_step"),
                 "reason": last.get("reason", ""), "evidence": str(run_dir), "only": sorted(only), "skip": sorted(skip),
+                "app_id": app_of(dev), "device_id": device_ident(dev),
+                "plan": outcomes[0]["plan"] if outcomes else [],
+                "iterations": [{"planned": r["steps"], "criteria": r["criteria"], "verdict": r["status"],
+                                "steps": r["step_results"]} for r in outcomes],
+                **({"frame": last["frame"], "frame_sha256": last["frame_sha256"]} if last.get("frame") else {}),
                 **extra})
 
     for dev in devices:
@@ -667,9 +705,10 @@ def run_scenario(path: Path, devices: list, top: Path, repeat: int, expect_fail,
                 worst = max(worst, 2)
                 continue
         print(head, flush=True)
-        outcomes = []
+        installed = install_record(dev)
+        outcomes, started = [], time.time()
         for i in range(1, repeat + 1):
-            res = run_once(sc, dev, top, run_dir / ("run%d" % i if repeat > 1 else ""), verbose)
+            res = run_once(sc, dev, top, run_dir / ("run%d" % i if repeat > 1 else ""), verbose, frame=i == repeat)
             outcomes.append(res)
             if i == 1 or res["status"] != "PASS":
                 if repeat > 1:
@@ -677,18 +716,21 @@ def run_scenario(path: Path, devices: list, top: Path, repeat: int, expect_fail,
                 print("\n".join(res["lines"]), flush=True)
             elif repeat > 1:
                 print(" run %d/%d PASS (%s)" % (i, repeat, dur(res["duration"])), flush=True)
+        ended = time.time()
+        fields = dict(same_install(installed, install_record(dev)), started=started, ended=ended,
+                      lease=lease_snapshot(device_ident(dev)))
         last = outcomes[-1]
         passed = sum(1 for r in outcomes if r["status"] == "PASS")
         if expect_fail is not None:
             hit = [r for r in outcomes if r["status"] == "FAIL" and r["failed_step"] == str(expect_fail)]
             if len(hit) == len(outcomes):
                 print("VERDICT %s RED OK · fails at step %s as expected: the scenario catches the bug" % (dev.alias, expect_fail))
-                ledger(dev, "RED OK", outcomes)
+                ledger(dev, "RED OK", outcomes, **fields)
             else:
                 where = ", ".join("%s%s" % (r["status"], " at %s" % r["failed_step"] if r["failed_step"] else "") for r in outcomes)
                 print("VERDICT %s RED MISSING · wanted FAIL at step %s, got %s: the scenario would not catch the bug"
                       % (dev.alias, expect_fail, where))
-                ledger(dev, "RED MISSING", outcomes)
+                ledger(dev, "RED MISSING", outcomes, **fields)
                 worst = max(worst, 1)
             continue
         if repeat > 1 and passed < repeat:
@@ -704,13 +746,13 @@ def run_scenario(path: Path, devices: list, top: Path, repeat: int, expect_fail,
                 first = app_failures[0]
                 print("VERDICT %s %s %d/%d runs passed · first failure step %s: %s · %s" % (
                     dev.alias, "FLAKY" if passed else "FAIL", passed, repeat, first["failed_step"], first["reason"], line))
-                ledger(dev, "FLAKY" if passed else "FAIL", outcomes, runs_criteria=agg)
+                ledger(dev, "FLAKY" if passed else "FAIL", outcomes, runs_criteria=agg, **fields)
                 worst = max(worst, 1)
             else:
                 first = next(r for r in outcomes if r["status"] == "BLOCKED")
                 print("VERDICT %s BLOCKED · %d/%d runs passed, the others stopped on the device or tooling, not the app: "
                       "step %s: %s · %s" % (dev.alias, passed, repeat, first["failed_step"], first["reason"], line))
-                ledger(dev, "BLOCKED", outcomes, runs_criteria=agg)
+                ledger(dev, "BLOCKED", outcomes, runs_criteria=agg, **fields)
                 worst = max(worst, 2)
             continue
         status = last["status"]
@@ -718,6 +760,6 @@ def run_scenario(path: Path, devices: list, top: Path, repeat: int, expect_fail,
                    else "step %s: %s" % (last["failed_step"], last["reason"]))
         print("VERDICT %s %s%s · %s · %s (%s)" % (dev.alias, status, " %d/%d runs" % (passed, repeat) if repeat > 1 else "",
                                                summary, criteria_line(sc, last["criteria"]), dur(last["duration"])))
-        ledger(dev, status, outcomes)
+        ledger(dev, status, outcomes, **fields)
         worst = max(worst, {"PASS": 0, "FAIL": 1, "BLOCKED": 2, "SCENARIO ERROR": 3}[status])
     return worst

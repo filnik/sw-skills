@@ -46,9 +46,10 @@ def test_the_only_pack_is_loaded_and_the_project_block_wins_key_by_key():
     assert conf["default_env"] == "staging"
 
 
-def test_a_pack_is_chosen_by_name_and_two_packs_without_a_name_load_none():
+def test_a_pack_is_chosen_by_name_and_two_packs_without_a_name_block_and_name_both():
     root = packs(shop={"default_env": "a"}, bank={"default_env": "b"})
-    assert C.load_pack({}, root) == (None, {})
+    why = raises(C.Blocked, C.load_pack, {}, root)
+    assert "bank" in why and "shop" in why
     assert C.load_pack({"pack": "bank"}, root) == (root / "bank", {"default_env": "b"})
     assert C.load_pack({"pack": "bank"}, root, named="shop")[0] == root / "shop"  # DEVTEST_PACK over the config
     assert C.load_pack({"pack": str(root / "shop")}, Path("/nowhere"))[0] == root / "shop"  # a path, not a name

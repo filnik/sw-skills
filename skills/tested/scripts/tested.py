@@ -13,6 +13,7 @@ both, android, ios, build) a list of regexes for the project's own folders, adde
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -21,12 +22,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve()
 sys.path.insert(0, str(HERE.parents[2] / "device-test/scripts"))
 sys.path.insert(0, str(HERE.parents[3] / "shared"))
-from devtest_common import DEVICES  # noqa: E402
-from devtest_scenario import load  # noqa: E402
-from devtest_suite import SCENARIOS, current_version, entries, verdicts  # noqa: E402
 from project_config import project_config  # noqa: E402
 
-SERIALS = {ident: alias for alias, (_, ident) in DEVICES.items()}
 NOT_JUDGED = ("SKIP", "NOT RUN")
 OLDER = " [older scenario version]"
 # Kotlin Multiplatform source sets, Swift and Gradle files. Checked in this order, the first match wins.
@@ -65,6 +62,15 @@ def main() -> int:
     ap.add_argument("--ticket")
     a = ap.parse_args()
     repo = a.repo
+    # The pack is the one of the PR's clone, so it has to be named before the device-test modules load.
+    os.environ["DEVTEST_WORKTREE"] = str(Path(repo).expanduser().resolve())
+    from devtest_common import DEVICES, PACK_ERROR, pack_apps
+    from devtest_scenario import load
+    from devtest_suite import SCENARIOS, current_version, entries, verdicts
+    if PACK_ERROR:
+        print("BLOCKED: %s" % PACK_ERROR)
+        return 2
+    serials = {ident: alias for alias, (_, ident) in DEVICES.items()}
     conf = project_config(Path(repo).expanduser()).get("tested") or {}
     rules = path_rules(conf.get("paths"))
     phones = conf.get("phones") or list(DEVICES)
@@ -125,9 +131,9 @@ def main() -> int:
         return bool(named) or (len(sha) >= 7 and any(c.startswith(sha) for c in own))
 
     rows = []
-    for r in entries():
+    for r in entries(apps=pack_apps()):
         if ours(r):
-            r["phone"] = SERIALS.get(r["phone"], r["phone"])
+            r["phone"] = serials.get(r["phone"], r["phone"])
             rows.append(r)
     if not rows:
         print("ledger: no device-test run on this PR's builds or named after %s" % (ticket or "its ticket"))
