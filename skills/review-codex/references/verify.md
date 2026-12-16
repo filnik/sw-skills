@@ -36,6 +36,22 @@ Verdict: `adheres` (every check met, no gap) · `adheres, with decided changes` 
 or the PR text lags behind) · `does not adhere` (an implementation gap, or an unrequested change not kept).
 Fit: decide the proposed `fits` · `fits with changes` · `wrong approach`.
 
+## Parity (when it ran)
+
+- Every `missing` and `different` row: open the original at the brief's revision and look for the behaviour in the new
+  code yourself, by what it does. Found elsewhere, or no effect on the user or the data: drop it.
+- Every `tracked` row: read the cited ticket, document or PR. It must name that behaviour and still be open;
+  otherwise the row goes back to `missing` or `different` and is a finding.
+- Every `declared` and `out of scope` row: open the quoted line or rule. It must say this difference or exclude this
+  behaviour; otherwise the row is `missing` or `different`. A difference written in the change's own docs but not in
+  the PR description, when a user would notice it: the PR description is out of date.
+- What is left is a finding (`parity`), weighed as above. Its fix is either to match the original or to declare the
+  difference with its reason: which one is the author's or the user's choice, so say both. `separate ticket` when the
+  behaviour belongs to a later piece of work: give the ticket's title and text in one or two lines.
+- The same gap also reported by the intent or analytics stream, or by two parity parts, is one finding: keep the
+  original's evidence.
+- A row of "Moved since the revision" is a question, never a finding.
+
 ## Analytics
 
 A missing event that the ticket, a `C` or the decided list excludes is dropped; one the ticket asks for is a

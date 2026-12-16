@@ -24,7 +24,7 @@ Codex).
 - worktree = the checkout, owner `<runner>-<name>`, red proof: none unless the user asks (it needs a base build);
 - the data line of the brief (§3 item 3).
 
-It starts with the Codex streams, in §4's order (intent, code, device, tests, analytics), on its runner: the
+It starts with the Codex runs, in §4's order (intent, code, parity, device, tests, analytics), on its runner: the
 `device-tester` agent in the background with the plan as its prompt, or the runner and command the playbook gives;
 on Codex it counts toward the Codex parallel limit, and so does a recheck. It builds in the checkout and is the only
 run that touches shared machine state.

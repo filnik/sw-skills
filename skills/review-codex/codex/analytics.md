@@ -6,6 +6,9 @@ sends, whether it is right, what is in excess and what is missing. The brief nam
 sends its events, its conventions, its backend and the debug log that prints each event; without them, find the
 analytics calls by grepping the codebase.
 
+Split into parts, `a` does §1–§4 and §6 (events), `b` does §5 (consumers) for the events and properties the diff
+renames or removes, and writes only the `consumers` Coverage line and the consumers' evidence.
+
 ## 1. Inventory
 
 From the diff and the call sites it reaches:

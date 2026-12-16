@@ -3,7 +3,9 @@
 You are one of several reviewers of the same change, each on one stream; the others cover what yours does not, so
 stay inside your stream. Something serious outside it (a crash, data loss, a security hole) is still reported, as a
 finding marked `outside my stream`. The brief gives the target, the ticket's checks `AC`, the decided changes `C`,
-the risks, the decided choices, the focus questions and your output dir.
+the risks, the decided choices, the focus questions, your output dir and, for a stream that runs in several parts,
+the list of runs. When the prompt's last line names a part, stay inside that part: the list says what each other
+part covers, and the same rule applies to what is outside yours.
 
 ## Allowed
 
@@ -13,8 +15,8 @@ the risks, the decided choices, the focus questions and your output dir.
 - Read anything: the checkout, other repos, the knowledge base the brief names (start from the file it gives,
   read-only), `gh` read commands, the project's tracker and analytics backend through your connectors, when you
   have them, read-only.
-- Write only your report, `<output dir>/<report>.md` (`<stream>.md`, or the name the prompt's last line gives a
-  split run, such as `code-a.md`), and scratch files in `<output dir>/<report>-work/`.
+- Write only your report, `<output dir>/<report>.md` (`<stream>.md`, or `<stream>-<part>.md` for a
+  part, such as `code-a.md`), and scratch files in `<output dir>/<report>-work/`.
 - No change to the checkout, no git command that writes, no `gh` command that writes (comment, review, label,
   rerun), no write through any connector, never touch a phone. Gradle, xcodebuild and test runs only when the brief
   allows them, and only in the copy it gives you.
@@ -72,9 +74,9 @@ facts.
 
 1. `## Findings` in the preamble's compact format.
 2. The short sections your stream file names (Claude reads them).
-3. `## Coverage`: one line per area of your stream: what was checked (references used, commands run, measurements
-   taken), the finding ids or "nothing found", and what could not be checked. An area the change does not touch:
-   "nothing to check here, because …", never left out.
+3. `## Coverage`: one line per area of your stream (of your part, when you run one): what was checked (references
+   used, commands run, measurements taken), the finding ids or "nothing found", and what could not be checked. An
+   area the change does not touch: "nothing to check here, because …", never left out.
 4. `## Evidence`, one `### <id>` per finding; then the focus questions with their answers, the detailed tables of
    your stream, the commands run with their result, and the items you could not check.
 

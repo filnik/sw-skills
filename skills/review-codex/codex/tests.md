@@ -2,6 +2,9 @@
 
 Is every behaviour the change adds or changes covered by a test that would fail if it broke?
 
+Split into parts, `a` does steps 1–4 (coverage and test quality) and writes the first two Coverage lines, `b` does
+steps 5–6 (CI and the test run) and writes the third.
+
 1. List the behaviours the change adds or changes, one line each: branches, error paths, edge cases,
    platform-specific code, migrations, and the brief's checks.
 2. For each, find the tests that exercise it: added or changed in the change, and existing ones (grep the symbols in

@@ -4,6 +4,9 @@ Two questions: does the change do what the ticket and the decided changes ask, a
 make sense in the app's flow. Claude wrote the checks and judges the gaps: you map each check to the code, and never
 rewrite a check or decide whether a gap was intended.
 
+Split into parts, `a` does §1 and writes `## Adherence`, `b` does §2 and writes `## Fit`; each writes only its own
+Coverage line and extra line.
+
 ## 1. Adherence (always, whatever the focus questions)
 
 For each check `AC1…` and each decided change `C1…` in the brief (where a `C` and an `AC` disagree, the `C` is the

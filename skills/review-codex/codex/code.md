@@ -6,8 +6,9 @@ analytics are other streams: report them here only when they cause a bug.
 ## Areas
 
 Every area gets one `## Coverage` line, always: an area the change does not touch says "nothing to check here,
-because …". When the brief's last line names your areas (a split run), cover only those, say which areas the other
-run covers, and report anything serious outside yours anyway.
+because …". When the prompt names a part, cover only its areas: `a` correctness and performance (a very large
+change: the modules the brief gives it), `b` security and leaks, `c` reuse. Say which part covers the others, and
+report anything serious outside yours anyway.
 
 | Area | What it covers | Reference |
 |---|---|---|
