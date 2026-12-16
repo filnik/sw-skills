@@ -12,7 +12,10 @@ Coverage line and extra line.
 For each check `AC1…` and each decided change `C1…` in the brief (where a `C` and an `AC` disagree, the `C` is the
 target):
 
-- status: `met` | `partial` | `missing` | `not verifiable from code`;
+- status: `met` | `met, risk <id>` | `partial` | `missing` | `not verifiable from code`. `met` when normal use
+  satisfies the check and only an `almost impossible` or `rare` race or failure breaks it: the risk stays a finding
+  and the row says `met, risk <id>`. `partial` is a gap a user reaches in normal use, and also a rare case whose
+  impact is `data loss` or `wrong data on the server`;
 - where it is done: the code path from the user action or trigger (screen, button, background job, sync) to the
   effect (state, request, DB row, UI), with `file:line` at each hop;
 - for `partial` or `missing`, the case left out: a platform, offline, an existing install, an error path, another
@@ -57,5 +60,5 @@ Before `## Coverage`:
 `## Coverage`: one line for adherence, one for fit. Under Evidence: the hops of each row, and the flow map, one line
 per entry point (entry → changed code → effect → still right?).
 
-Final message extra line: the adherence count (`met` / `partial` / `missing` / `not verifiable from
+Final message extra line: the adherence count (`met` / `met, risk` / `partial` / `missing` / `not verifiable from
 code`, unrequested changes) and the fit verdict.

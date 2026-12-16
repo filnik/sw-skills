@@ -11,8 +11,8 @@ In the user's language, for the head SHA reviewed, with the playbook's words for
    `ready`, the verdict is `incomplete: <stream> not checked`, or `needs work: …; <stream> not checked`. A failed part
    makes its stream incomplete: name it (`<stream> part <x>`).
 2. **Ticket adherence**: the adherence verdict (references/verify.md) with its reason in one line; then one row per
-   `AC` and `C`: ID → `met` / `partial` / `missing` / `not verifiable from code` → code (`file:line`) → phone
-   (`PASS` / `FAIL` / `N/A` / `not run`); then the unrequested changes, each with its question.
+   `AC` and `C`: ID → `met` / `met, risk <id>` / `partial` / `missing` / `not verifiable from code` → code
+   (`file:line`) → phone (`PASS` / `FAIL` / `N/A` / `not run`); then the unrequested changes, each with its question.
    **Compared with the original**, right after it, when the parity stream ran: how many behaviours were compared, at
    which revision, and how many are the same; then one row per other behaviour: status → original → new → finding id,
    or where it is declared or tracked, with the ticket's key and status; then what changed in the original since that
@@ -28,8 +28,8 @@ In the user's language, for the head SHA reviewed, with the playbook's words for
    with why (does not hold, reopens a decision, rare with a costly fix, a style the repo does not state).
 5. **Ticket and PR updates**, only when a text lags behind (the owner's reference says how).
 6. **Coverage**: one line per area (correctness, leaks, security, performance, reuse, fit, parity, tests,
-   analytics): what was checked and the outcome; one line for the cleanup when it ran; one for what was not checked.
-   No table of the focus questions: their answers feed the lists above.
+   analytics): what was checked and the outcome; one line for the cleanup when it ran; one saying the run copies were
+   deleted; one for what was not checked. No table of the focus questions: their answers feed the lists above.
 7. **Phones**, one line each, with the evidence path of each FAIL, or why there was no device stream.
 8. On a colleague's PR, the comment drafts (references/colleague.md).
 9. **Recap**, last in the message. It opens with two links, the ticket's URL in its tracker (or "no ticket") and the

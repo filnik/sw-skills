@@ -63,6 +63,10 @@ A `blocker`, `bug` or `risk` also gets three fields, so Claude can weigh the fix
   included) · `medium` (several files, or a new branch in a flow other features use) · `large` (changes the
   approach); plus what the fix itself could break, if anything.
 
+A risk the brief gives to another run (each risk names its owner): when you meet it, write one line under
+`## Findings` marked `owned by <run>` (where, what) and no `### <id>` evidence section, unless your evidence
+contradicts the risk or makes it worse.
+
 Do not report what the brief lists as decided, or style the repo's rules do not state. A problem that predates the
 change goes under "Pre-existing", one line each, unless the change makes it worse or relies on it. No finding is a
 valid outcome: then say what you checked. Whether a gap from the ticket was intended is never your call: report

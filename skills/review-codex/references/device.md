@@ -27,7 +27,7 @@ Codex).
 It starts with the Codex runs, in §4's order (intent, code, parity, device, tests, analytics), on its runner: the
 `device-tester` agent in the background with the plan as its prompt, or the runner and command the playbook gives;
 on Codex it counts toward the Codex parallel limit, and so does a recheck. It builds in the checkout and is the only
-run that touches shared machine state.
+run that touches shared machine state, the tests run's own simulator aside (§4).
 
 ## Event count, only when there is a doubt
 

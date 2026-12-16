@@ -70,6 +70,9 @@ Every row left `missing` or `different` is a finding, area `parity`, with both s
 fields as in common.md, from what the user of the original loses; `fix cost` is the cost of matching the original.
 Whether the difference was intended is not your call.
 
+A behaviour whose risk another run owns (the brief says) still gets its row and status here; its finding is the one
+line common.md asks for.
+
 A `tracked` row is a finding only when the change is broken until that work lands (a button that does nothing, data
 lost meanwhile).
 

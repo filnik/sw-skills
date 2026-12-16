@@ -68,6 +68,9 @@ phone run counts it.
 
 ## Findings
 
+When the brief has an Original block (a port), behaviour equal to the original at its revision is not a finding, even
+if it looks wrong; a later change in the original is a question under `## Missing and questions`.
+
 Impact `analytics wrong or missing` for wrong, excess or missing data. Severity: `bug` for an event that is wrong in
 a real flow or a requested event missing; `risk` for a frequency or firing doubt you could not confirm; `nit` for a
 cosmetic property or naming. Likelihood is how often the wrong data is sent, as in common.md. In doubt, report it.

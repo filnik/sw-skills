@@ -32,6 +32,10 @@ user would try first. Put each gap in one of four kinds:
 - **PR description out of date**: it promises what the code does not do, or leaves out a `C` or a change a user
   of the app would notice → the PR text to change.
 
+A check is `met` when normal use satisfies it and only an `almost impossible` or `rare` race or failure breaks it: the
+risk stays a finding and the row reads `met, risk <id>`; it does not stop `adheres`. A gap a user reaches in normal
+use is `partial`, and so is a rare case whose impact is `data loss` or `wrong data on the server`.
+
 Verdict: `adheres` (every check met, no gap) · `adheres, with decided changes` (the code is right, only the ticket
 or the PR text lags behind) · `does not adhere` (an implementation gap, or an unrequested change not kept).
 Fit: decide the proposed `fits` · `fits with changes` · `wrong approach`.
