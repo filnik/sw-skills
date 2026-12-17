@@ -28,8 +28,10 @@ In the user's language, for the head SHA reviewed, with the playbook's words for
    with why (does not hold, reopens a decision, rare with a costly fix, a style the repo does not state).
 5. **Ticket and PR updates**, only when a text lags behind (the owner's reference says how).
 6. **Coverage**: one line per area (correctness, leaks, security, performance, reuse, fit, parity, tests,
-   analytics): what was checked and the outcome; one line for the cleanup when it ran; one saying the run copies were
-   deleted; one for what was not checked. No table of the focus questions: their answers feed the lists above.
+   analytics): what was checked and the outcome; one line for the check run, with the findings it got, kept and
+   dropped, how many you opened and which you overturned, or why there was none; one line for the cleanup when it
+   ran; one saying the run copies were deleted; one for what was not checked. No table of the focus questions: their answers feed the lists
+   above.
 7. **Phones**, one line each, with the evidence path of each FAIL, or why there was no device stream.
 8. On a colleague's PR, the comment drafts (references/colleague.md).
 9. **Recap**, last in the message. It opens with two links, the ticket's URL in its tracker (or "no ticket") and the

@@ -1,6 +1,8 @@
 # review-codex: weighing findings and gaps (§5)
 
-Read when the first stream lands, before verifying it, and again after a compaction.
+Read before verifying (SKILL.md §5 step 3), and again after a compaction. The check run follows the Adherence, Parity
+and Analytics sections too: with a check run, the rows below were already opened once, and you open again the ones
+step 3 names.
 
 ## Fields and advice
 

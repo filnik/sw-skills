@@ -5,7 +5,8 @@ stay inside your stream. Something serious outside it (a crash, data loss, a sec
 finding marked `outside my stream`. The brief gives the target, the ticket's checks `AC`, the decided changes `C`,
 the risks, the decided choices, the focus questions, your output dir and, for a stream that runs in several parts,
 the list of runs. When the prompt's last line names a part, stay inside that part: the list says what each other
-part covers, and the same rule applies to what is outside yours.
+part covers, and the same rule applies to what is outside yours. Afterwards a check run tries to disprove each
+finding from your report alone: one whose scenario or evidence is not written there is dropped.
 
 ## Allowed
 

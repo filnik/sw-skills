@@ -33,8 +33,8 @@ run that touches shared machine state, the tests run's own simulator aside (§4)
 
 A phone counts events only when reading cannot be trusted to:
 
-- from Claude's own reading of the diff (an event inside a loop, a collector, a recomposition, a retry, a call path
-  hard to follow): an `E` check in the plan from the start;
+- from Claude's own reading of the diff or the prep run's `## Triggers` (an event inside a loop, a collector, a
+  recomposition, a retry, a call path hard to follow): an `E` check in the plan from the start;
 - from an analytics finding that reading cannot settle (the analytics stream's "Phone count"): a device recheck in
   the follow-up round.
 
