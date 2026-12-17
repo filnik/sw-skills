@@ -79,7 +79,7 @@ codex_resume() { # $1 session id, $2 prompt
   [ -n "$1" ] || { echo "--- sub-codex: no session id to resume" >> "$base.log"; return 1; }
   ( cd "$dir" && "$codex_bin" exec resume "$1" -m "$model" -c "model_reasoning_effort=$effort" -c "sandbox_mode=$sandbox" \
       "${extra[@]}" -c sandbox_workspace_write.network_access=true --skip-git-repo-check -o "$outmd" "$2" \
-  ) >> "$base.log" 2>&1
+  ) >> "$base.log" 2>&1 < /dev/null # the prompt is an argument: an inherited open stdin would make codex wait for it
 }
 # one Codex turn into $outmd, setting rc: "-" starts the session with the prompt on stdin, other text resumes it.
 # "model at capacity" means OpenAI is full, not our quota: resume the same session, at once and then with backoff
