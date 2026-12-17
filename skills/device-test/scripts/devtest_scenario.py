@@ -74,10 +74,10 @@ class Scenario:
         self.post_fn = fn
         return fn
 
-    def step(self, title: str, covers=(), platforms=None):
+    def step(self, title: str, covers=(), platforms=None, *, scenario: str | None = None):
         def deco(fn):
             self.steps.append({"title": title, "fn": fn, "covers": tuple(covers),
-                               "platforms": tuple(platforms) if platforms else self.platforms})
+                               "platforms": tuple(platforms) if platforms else self.platforms, "scenario": scenario})
             return fn
         return deco
 
@@ -101,6 +101,14 @@ class Scenario:
                     s["off"].add(p)
 
     def validate(self) -> None:
+        for step in self.steps:
+            title = step["scenario"]
+            if title is None:
+                continue
+            if not isinstance(title, str) or not title.strip() or not title.isprintable():
+                raise ScenarioError("step %r needs a nonblank printable scenario title" % step["title"])
+            if not step["covers"]:
+                raise ScenarioError("step %r names a scenario but covers no criteria" % step["title"])
         unknown = sorted({c for s in self.steps for c in s["covers"]} - set(self.criteria))
         if unknown:
             raise ScenarioError("steps cover unknown criteria: %s" % ", ".join(unknown))
@@ -568,7 +576,8 @@ def run_once(sc: Scenario, dev, top: Path, run_dir: Path, verbose: bool, frame: 
     if metrics["uiautomator_dumps_by_helper"]:
         lines.append("  dumps by helper: " + " · ".join("%s %d (%.0fs)" % (k, v["dumps"], v["seconds"]) for k, v in
                                                        list(metrics["uiautomator_dumps_by_helper"].items())[:6]))
-    rows = [{"id": label, "action": s["title"], "covers": list(s["covers"]), "scenario": sc.title} for label, s in plan]
+    rows = [{"id": label, "action": s["title"], "covers": list(s["covers"]),
+             "scenario": s.get("scenario") or sc.title} for label, s in plan]
     return {"status": status, "failed_step": failed_step, "reason": reason, "lines": lines, "criteria": results,
             "steps": len(plan), "duration": time.time() - started, "plan": rows,
             "step_results": [dict(r, verdict=verdict_of.get(r["id"], "NOT RUN")) for r in rows],
@@ -660,18 +669,21 @@ def run_side_by_side(argvs: dict, out_dir: Path = None) -> int:
                 proc.terminate()
 
 
-def run_scenario(path: Path, devices: list, top: Path, repeat: int, expect_fail, build_check: bool, verbose: bool,
-                 only=(), skip=(), tags_check: bool = True) -> int:
+def prepare_scenario(path: Path) -> tuple[Scenario, str]:
     sc = load(path)
     sc.validate()
+    return sc, hashlib.sha1(path.read_bytes()).hexdigest()[:10]
+
+
+def run_scenario(path: Path, devices: list, top: Path, repeat: int, expect_fail, build_check: bool, verbose: bool,
+                 only=(), skip=(), tags_check: bool = True, *, prepared=None) -> int:
+    sc, scenario_sha = prepared if prepared is not None else prepare_scenario(path)
     if only or skip:
         sc.select(only, skip)
     if tags_check:
         preflight_tags(top, path, strict=expect_fail is None)
     run_dir = claim_run_dir(path.stem)
     build = build_id(top)
-    # The scenario's version: a verdict from before a fix to the scenario is superseded in `suite report`.
-    scenario_sha = hashlib.sha1(path.read_bytes()).hexdigest()[:10]
     worst = 0
 
     def ledger(dev, verdict, outcomes=(), **extra):

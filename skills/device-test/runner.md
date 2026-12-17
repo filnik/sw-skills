@@ -103,6 +103,10 @@ def restore(d):
   once.
 - `criteria` = the plan's checks, with their IDs. Each one is covered by a step (`covers=[…]`) or
   `S.skip("AC7", "why")`; otherwise the run stops with SCENARIO ERROR.
+- When a plan or workflow tool records results by exact scenario title, group titles that share a starting state in
+  one file. Use `scenario="Exact title"` on one or more covering steps per title, ordered so each step leaves the
+  state the next needs. Give checks their own file if they need a different starting state, delete data, log out, or
+  are likely to fail. The run counts only if it all passes, so a failed step means rerunning the whole file.
 - `@S.pre` makes the state idempotent; `@S.post` restores the phone and always runs.
 - In a step: `m = d.mark()` before the action, then `expect_*` after it. An absence (`expect_absent`,
   `expect_no_log`, `expect_pref(lacks=…/absent=True)`, `expect_file(exists=False)`) only counts if the same target

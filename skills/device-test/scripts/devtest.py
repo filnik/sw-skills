@@ -302,7 +302,13 @@ def dispatch(a) -> int:
                 say(note)
         return 0
     if a.cmd == "run":
-        from devtest_scenario import ScenarioError, run_scenario, run_side_by_side, uses_pair
+        from devtest_scenario import ScenarioError, prepare_scenario, run_scenario, run_side_by_side, uses_pair
+        scenario = scenario_path(a.scenario)
+        try:
+            prepared = prepare_scenario(scenario)
+        except ScenarioError as e:
+            print("SCENARIO ERROR: %s" % e)
+            return 3
         split = lambda s: [x.strip() for x in s.split(",") if x.strip()]  # noqa: E731
         names = (default_phones(a.platform) if a.platform else None) or split(a.device or "") or [a.device]
         devices = [make_device(n) for n in names]
@@ -311,7 +317,6 @@ def dispatch(a) -> int:
         for d in devices:
             plugged(d)
         top = worktree(a.worktree)
-        scenario = scenario_path(a.scenario)
         if len(devices) > 1 and not uses_pair(scenario):
             flags = ["--repeat", str(a.repeat)] + [f for f, on in (("--no-build-check", a.no_build_check),
                                                                    ("--no-tags-check", a.no_tags_check),
@@ -325,7 +330,7 @@ def dispatch(a) -> int:
         try:
             return run_scenario(scenario, devices, top, a.repeat, a.expect_fail,
                                 not a.no_build_check, a.verbose, only=split(a.only), skip=split(a.skip),
-                                tags_check=not a.no_tags_check)
+                                tags_check=not a.no_tags_check, prepared=prepared)
         except ScenarioError as e:
             print("SCENARIO ERROR: %s" % e)
             return 3

@@ -17,6 +17,7 @@ os.environ["DEVTEST_PACK"] = "none"
 os.environ["DEVTEST_WORKTREE"] = tempfile.mkdtemp()
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "device-test" / "scripts"))
 
+import devtest  # noqa: E402
 import devtest_android as A  # noqa: E402
 import devtest_common as C  # noqa: E402
 import devtest_plan as P  # noqa: E402
@@ -124,6 +125,47 @@ def test_verdict_and_criteria_and_evidence_on_fail():
     entry = json.loads(S.LEDGER.read_text().splitlines()[-1])
     assert (entry["verdict"], entry["failed_step"], entry["criteria"]["AC1"]) == ("FAIL", "3", "PASS")
     assert (entry["scenario"], entry["phone"], entry["platform"]) == ("demo", "fake", "android")
+
+
+GROUPED = '''
+S = Scenario("Shared start", criteria={"AC1": "opens", "AC2": "stays open"})
+
+@S.step("Open", covers=["AC1"], scenario="Open the home screen")
+def _(d):
+    d.expect_visible("screen.home", timeout=0)
+
+@S.step("Check again", covers=["AC2"], scenario="Keep the home screen open")
+def _(d):
+    d.expect_visible("screen.home", timeout=0)
+'''
+
+
+def test_steps_record_their_own_scenario_titles():
+    code, out = run(scenario(GROUPED))
+    assert code == 0, out
+    entry = json.loads(S.LEDGER.read_text().splitlines()[-1])
+    assert entry["scenario"] == "demo"
+    assert [s["scenario"] for s in entry["plan"]] == ["Open the home screen", "Keep the home screen open"]
+    assert entry["iterations"][0]["steps"] == [dict(s, verdict="PASS") for s in entry["plan"]]
+
+
+def test_bad_step_scenario_titles_are_refused_before_resolving_a_phone():
+    for covers, title, reason in [
+        ('["AC1"]', "", "nonblank printable"),
+        ('["AC1"]', "   ", "nonblank printable"),
+        ('["AC1"]', "a\nb", "nonblank printable"),
+        ('["AC1"]', 123, "nonblank printable"),
+        ("[]", "Setup", "covers no criteria"),
+    ]:
+        body = GROUPED.replace('covers=["AC1"], scenario="Open the home screen"',
+                               f"covers={covers}, scenario={title!r}")
+        argv = ["devtest", "--worktree", str(C.PACK_TOP), "run", str(scenario(body))]
+        out = io.StringIO()
+        with mock.patch.object(sys, "argv", argv), mock.patch.object(devtest, "make_device") as device, \
+                contextlib.redirect_stdout(out):
+            code = devtest.main()
+        device.assert_not_called()
+        assert code == 3 and "SCENARIO ERROR" in out.getvalue() and reason in out.getvalue(), out.getvalue()
 
 
 def test_absence_needs_presence():
