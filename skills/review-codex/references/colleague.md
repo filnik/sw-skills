@@ -15,5 +15,8 @@ without the user's yes.
   `locale`, one per finding worth raising, with its `file:line`; none for a `leave it`. Each says in one clause how
   likely the case is and what the user of the app sees, then the minimal fix. Questions for the author (an
   unrequested change, an untracked flow nobody decided on) are drafted the same way.
+- For deferred-work gaps, draft one comment in the review body, with the deferred-work rows. Ask the author to
+  open tickets for untracked items, add missing parts to open tickets, and list each item with its ticket in the
+  PR description.
 - After the user's ok, add the approved comments to a PENDING review (their existing pending review on that PR if
   there is one), sent only when the user says so.

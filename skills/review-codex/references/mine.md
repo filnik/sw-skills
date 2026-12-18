@@ -46,12 +46,15 @@ gap is a finding like the others: same rule. Commit and push stay the user's.
 
 ## Ticket and PR updates (§6)
 
-Only when a text lags behind what was built, ready to paste, in the project's `locale` (English by default):
+When a text lags behind what was built or deferred work needs tracking, draft text in the project's `locale`
+(English by default), ready to paste:
 
 - ticket: which `AC` or scope line becomes what, and a short comment with the reason (the decision and when it was
   taken), since the team reads the ticket and not this chat;
-- PR description: the lines to replace or add.
+- PR description: the lines to replace or add;
+- deferred work: the tickets to open or extend, and the lines that list each item with its ticket in the PR
+  description.
 
-Neither is applied here: it is the user's yes, for each. On a yes, the PR description goes through `pr-create` (it
+Open or change nothing without the user's yes, for each. On a yes, the PR description goes through `pr-create` (it
 updates an open PR) and the ticket through its tracker, unless the playbook names another way. An unrequested change
 the user keeps must then be in both texts.

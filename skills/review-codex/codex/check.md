@@ -24,7 +24,8 @@ propose them and say so. Your report is `<output dir>/check.md`.
    give both and why.
 4. Nits: only that the cited line says what they claim.
 5. Adherence, fit, parity and analytics rows: reopen what verify.md says to, and mark each row `agrees` or
-   `disagrees`, with the line that shows it.
+   `disagrees`, with the line that shows it. For deferred work, only reopen the cited tickets. Carry rows without
+   a ticket to reopen as reported.
 6. No second review. Something serious you meet on the way is a finding of yours, `check/N1…`.
 
 ## Report
@@ -41,7 +42,8 @@ than the usual 8 lines, because its code is in it.
 4. `## Adherence`, `## Fit`, `## Parity`, `## Moved since the revision`, `## Analytics`: the rows of the reports that
    have them (`## Analytics` takes the rows of the analytics `## Inventory`, `## Missing and questions` and `## Phone
    count`), with your `agrees` or `disagrees`; under Adherence also the unrequested changes and the PR description
-   mismatches. In Parity only the count of the `same` rows. Leave out a section no run wrote.
+   mismatches and the deferred-work rows. In Parity only the count of the `same` rows. Leave out a section no run
+   wrote.
 5. `## Disagreements`: where two runs say opposite things, and which one the code supports; or "none".
 6. `## Coverage`: one line per area from the runs' own lines, what nobody could check, and the focus questions left
    without an answer.

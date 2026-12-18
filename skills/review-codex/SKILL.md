@@ -14,7 +14,7 @@ working afterwards. Claude does not redo the review itself.
 | Stream | Answers | Flags of one run |
 |---|---|---|
 | prep | before the brief, on a change over ~300 lines: its map, risks and questions (§2) | none |
-| intent | the ticket's checks and the decided changes are met, nothing unasked, the change fits the app's flow | `--important` |
+| intent | the ticket's checks and the decided changes are met, nothing unasked, deferred work tracked, fit with the app's flow | `--important` |
 | code | correctness, leaks, security, performance, reuse; one Coverage line per area | `--important` |
 | parity | a port or rewrite: what the original does that the change lost or does differently, and whether it is already tracked (§2) | `--important` |
 | tests | untested or badly tested parts | `--effort high` |
@@ -185,6 +185,7 @@ Then write, for the brief and for §5:
    runs, an **Original** block: the repo, the revision and any newer head, the commands that read it, the paths and
    tests to start from, the ported part, where accepted differences and scope limits are written, and where work left
    is tracked, with the search to use. Differences you already noticed go in as questions, never as the answer.
+   Intent uses the same tracker and search. Name both in Sources even when parity does not run.
 8. **Builds**: what §4 allows each stream.
 9. **Output**: dir `$S/<name>/`; final message in the user's language when the playbook says so.
 
@@ -203,8 +204,8 @@ bash ~/.claude/skills/sub-codex/scripts/sub-codex.sh --full --cd <checkout> --na
 ```
 
 - `<flags>`: §2's tables, per part. `--needs-codex` goes only on the part that uses a connector only Codex has
-  (playbook): analytics `b` when the diff renames or removes an event or property, and each parity part that searches
-  the tracker.
+  (playbook): analytics `b` when the diff renames or removes an event or property, and intent `a` (or unsplit intent)
+  and parity parts when they search the tracker.
 - `--full`: `gh` needs the keychain, build tools write outside the checkout, and the reports land in `$S`.
 - Builds: the device run builds in the checkout and is the only run that touches shared machine state (phones,
   simulators, mounts, a local server), the tests run's own simulator aside (next bullet). Any other run that builds
@@ -231,7 +232,7 @@ it again (and `ls $S/<name>-followup-*`) before going on.
 1. **As each stream lands**, note it in the state file from its notice and open no report. Device:
    references/device.md.
 2. **Check run**, when every analysis run has ended (the device run may still be working). Always a new run, never a
-   message to one that wrote a report; `--needs-codex` too when a parity part searched the tracker:
+   message to one that wrote a report; `--needs-codex` too when a parity part or intent searched the tracker:
    `bash ~/.claude/skills/sub-codex/scripts/sub-codex.sh --full --important --cd <checkout> --name <name>-check --file $S/<name>-brief.md "Stream: check"`.
    No check run when the streams report at most 4 blockers, bugs and risks in all and parity did not run, when it
    fails, or when the script exits 5 (routed to Claude: start no agent in its place). Then read each report by the

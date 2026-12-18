@@ -27,6 +27,22 @@ Then:
   the out-of-scope lines it crosses.
 - **PR description mismatches**: statements of the PR description the code contradicts, and user-visible changes or
   `C`s it leaves out.
+- **Deferred work**: list what the change leaves for later. Look for added TODO, FIXME and similar markers, and
+  added runtime stubs (`notImplemented()`, `TODO()`, `fatalError`). Check for controls shown disabled or with no
+  action, empty handlers, flags hard-wired off and steps skipped with a comment. Include work deferred in a `C`,
+  the PR description or the change's design docs even when the code has no marker.
+  - One row per item, with all its `file:line`s across files and platforms. Cite any `C` or PR text it comes from.
+    Say what the user sees now (visible and disabled, hidden, a crash, nothing).
+  - Search the tracker named in the brief as in [parity.md](parity.md) §3. Query in different words and read each
+    candidate. The ticket must be open and belong to or be linked to the change's project. Name any candidate in
+    another project or with no link to the change's project, and say so.
+    Status: `tracked: KEY (status)` · `partly: KEY covers <area>, does not name <item>` (an open ticket for the
+    project) · `untracked` · `not searched` (tracker unavailable). `tracked` requires a line that names the item.
+    Quote the line that names the item or only its area.
+  - Check the full PR description for each item. Record `yes` if it names the item and its ticket, `named without
+    ticket` if it names the item without its ticket, or `no` if it omits the item or there is no PR yet.
+  - Tracking and PR text gaps go in the rows. A TODO by itself is no finding. Apply the repo's rules on TODOs as
+    usual. Deferred work that breaks a path a user reaches is also a finding for that breakage.
 - Behaviour the ticket leaves open is looked up in the knowledge base the brief names, not guessed. When the ticket
   or the knowledge base puts the feature behind a flag, check that every new path is gated and the flag-off path is
   unchanged.
@@ -54,11 +70,12 @@ Judge the approach, not the lines:
 Before `## Coverage`:
 
 1. `## Adherence`: one row per `AC` and `C` → status → `file:line` → gap; then "Unrequested changes" and "PR
-   description mismatches", each a list or "none".
+   description mismatches", each a list or "none". Then "Deferred work": item → where → what the user sees now →
+   tracking status → in the PR description, or "none" when there are no items.
 2. `## Fit`: the proposed verdict and its reason.
 
 `## Coverage`: one line for adherence, one for fit. Under Evidence: the hops of each row, and the flow map, one line
 per entry point (entry → changed code → effect → still right?).
 
 Final message extra line: the adherence count (`met` / `met, risk` / `partial` / `missing` / `not verifiable from
-code`, unrequested changes) and the fit verdict.
+code`, unrequested changes), whether deferred-work rows cite tickets, and the fit verdict.

@@ -34,6 +34,14 @@ user would try first. Put each gap in one of four kinds:
 - **PR description out of date**: it promises what the code does not do, or leaves out a `C` or a change a user
   of the app would notice → the PR text to change.
 
+For deferred work, open each cited `tracked` and `partly` ticket. Check its title, status and the line that names
+the item or only its area. Confirm it belongs to or is linked to the change's project. Correct the row if the
+ticket does not support it, and say if it could not be reopened. Give advice for "Ticket and PR updates":
+
+- `untracked` → a ticket to open;
+- `partly` → the missing part to add to that ticket;
+- `tracked` with a PR description status other than `yes` → the line to add.
+
 A check is `met` when normal use satisfies it and only an `almost impossible` or `rare` race or failure breaks it: the
 risk stays a finding and the row reads `met, risk <id>`; it does not stop `adheres`. A gap a user reaches in normal
 use is `partial`, and so is a rare case whose impact is `data loss` or `wrong data on the server`.

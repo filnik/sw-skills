@@ -13,6 +13,9 @@ In the user's language, for the head SHA reviewed, with the playbook's words for
 2. **Ticket adherence**: the adherence verdict (references/verify.md) with its reason in one line; then one row per
    `AC` and `C`: ID → `met` / `met, risk <id>` / `partial` / `missing` / `not verifiable from code` → code
    (`file:line`) → phone (`PASS` / `FAIL` / `N/A` / `not run`); then the unrequested changes, each with its question.
+   **Deferred work**: item → where → what the user sees now → ticket and status, `partly` with its ticket and gap,
+   `untracked` or `not searched` → in the PR description with its ticket, named without ticket, or absent. Keep
+   any note on a ticket in another project or with no link to the change's project.
    **Compared with the original**, right after it, when the parity stream ran: how many behaviours were compared, at
    which revision, and how many are the same; then one row per other behaviour: status → original → new → finding id,
    or where it is declared or tracked, with the ticket's key and status; then what changed in the original since that
@@ -26,7 +29,8 @@ In the user's language, for the head SHA reviewed, with the playbook's words for
    and why, then anything cheap and real from the streams' answers (a test that would still pass on a regression);
    the ones §7 applied marked done. **Would not do**: the `leave it` ones and the dropped findings, one line each
    with why (does not hold, reopens a decision, rare with a costly fix, a style the repo does not state).
-5. **Ticket and PR updates**, only when a text lags behind (the owner's reference says how).
+5. **Ticket and PR updates** when a text lags behind or deferred work needs tracking. List the tickets to open or
+   extend and the PR description lines to add (the owner's reference says how).
 6. **Coverage**: one line per area (correctness, leaks, security, performance, reuse, fit, parity, tests,
    analytics): what was checked and the outcome; one line for the check run, with the findings it got, kept and
    dropped, how many you opened and which you overturned, or why there was none; one line for the cleanup when it
