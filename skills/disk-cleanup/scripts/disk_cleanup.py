@@ -12,8 +12,8 @@ unattended (launchd, cron): with no plan and nobody to ask, it deletes only rege
 idle pool checkouts, DerivedData, the configured device leftovers - and Kap's old temp recordings, each re-checked
 like in clean. In a pool that opts in with "nightly_delete_days" it also deletes whole the linked worktrees that are
 clean, pushed and idle that long, with `git worktree remove`: their repo stays and makes them again.
-Categories: recordings, checkouts, checkout-build, xcode, gradle, devices, packages, cache (in --all-safe unless
-marked ⚠) and look (only by --ids).
+Categories: recordings, checkouts, checkout-build, sources, xcode, gradle, devices, packages, cache (in --all-safe
+unless marked ⚠) and look (only by --ids).
 A folder holding a .disk-cleanup-keep file is never proposed nor deleted, nor is anything under it; when the file
 lists names (patterns, one per line, # for comments), only those are protected. Nothing behind a symlink is deleted.
 Never reads ~/Library/Containers, ~/Library/Group Containers or ~/Pictures (macOS asks for permission there).
@@ -25,13 +25,23 @@ that has it; with none (the nightly run starts in /), the one the last run found
                  "build_dirs": ["build", ".gradle"], "nightly_delete_days": 7}],
       "video_dirs": [{"path": "~/work/product", "skip": ["assets"]}],
       "signed_apps": "~/.cache/signed-apps", "phone_db_copies": "~/.cache/phones/*/db",
-      "measure": ["~/work/.app.git"], "defaults": {"derived_days": 2}}}
+      "measure": ["~/work/.app.git"], "defaults": {"derived_days": 2},
+      "source_archives": {"marker": ".devtest-source-archive.json", "source_dirs": ["app"], "folders": ["~/work/runs"],
+                          "depth": 8}}}
 pools: folders of checkouts a script creates and reuses (glob patterns under root). An idle clean one is offered
 whole; its build output goes sooner than other checkouts' (not touched today; 7 days with uncommitted changes).
-claims: a JSON file {"<checkout path>": {"pid": N}}; a live pid reserves that checkout. build_dirs: the only build
-folder names its checkouts lose (default: every name in BUILD_DIRS). nightly_delete_days: the nightly run deletes the
-pool's linked worktrees that scan would offer whole once idle that many days; never a clone, a main checkout or a bare
-repo. Without it the nightly run deletes no checkout of the pool.
+claims: a JSON file {"<checkout path>": {"pid": N}}; a live pid reserves that checkout. Or a slots file, as an object
+{"file": "~/.app/slots.json", "entries": "slots", "folder": "{repo}-{id}", "repos": "repos"}: each entry of the object
+at `entries` reserves the folders `folder` names, with its key as {id} and each name of its `repos` list as {repo}.
+build_dirs: the only build folder names its checkouts lose, whatever they are (default: every name in BUILD_DIRS).
+whole: false keeps the pool's checkouts from ever being offered or deleted whole (only their build output goes);
+"ask" offers them by number only. nightly_delete_days: the nightly run deletes the pool's linked worktrees that scan
+would offer whole once idle that many days; never a clone, a main checkout or a bare repo. Without it the nightly run
+deletes no checkout of the pool.
+source_archives: device-test's source copies (folders made with git archive, marked by a manifest of kind git-archive,
+a 40-hex commit and prepared_at), found under the scan roots and `folders`, `depth` folders down (8), offered whole
+once no file in them changed for --archive-days (3). marker: the manifest's file name; source_dirs: folders one of
+which must exist in the copy.
 video_dirs: videos there are offered by number only, `skip` names subfolders left out.
 signed_apps: one folder per signed app copy, named like its checkout or holding a `checkout` file with its path.
 phone_db_copies: folders of DB copies (one folder per copy): all but the newest go.
@@ -76,6 +86,9 @@ STATE = HOME / ".cache/disk-cleanup/last-run.json"
 NIGHTLY = HOME / ".cache/disk-cleanup/last-nightly.json"
 REMEMBERED = HOME / ".cache/disk-cleanup/config-path"
 KEEP = ".disk-cleanup-keep"
+SOURCE_MARKER = ".devtest-source-archive.json"  # the manifest device-test leaves in a source copy made with git archive
+ARCHIVE_DEPTH = 8  # folders below a root that the search for source copies goes
+COMMIT = re.compile(r"[0-9a-f]{40}")
 INFO = [".android/avd", "Library/Android/sdk/system-images", "Android/Sdk/system-images", ".cache", ".gradle",
         ".konan", ".npm", ".colima", ".codex", "Library/Developer/CoreSimulator", "Library/Developer/Xcode/DerivedData",
         "Library/Developer/Xcode/Archives"]
@@ -132,6 +145,8 @@ SECTIONS = [
     ("checkout-build", "BUILD IN IDLE CHECKOUTS · ignored build output of pool checkouts not touched {when} (with "
                        "uncommitted changes: {dirty_checkout_days} days) and of other git checkouts untouched for "
                        "{days} days (sources and .git never touched)"),
+    ("sources", "SOURCE COPIES · device-test source archives (a manifest marks them) where no file changed for "
+                "{archive_days} days, deleted whole"),
     ("xcode", "XCODE · DerivedData orphaned or unused for {derived_days} days, old device symbols, "
               "unavailable simulators"),
     ("gradle", "GRADLE · versions no scanned project uses, build cache idle for {days} days"),
@@ -145,6 +160,7 @@ BIG, MIN_SIZE, DAY, PLAN_TTL = 1 << 30, 1 << 20, 86400, 86400
 GIT_ENV = {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}  # status must not rewrite the index
 CFG = {}  # the disk_cleanup block in use
 CONFIG_PATH = None
+ROOTS_SPEC = None  # the --roots of the scan a plan came from, for the fence of the source copies
 
 
 # ---------------------------------------------------------------- helpers
@@ -363,7 +379,7 @@ def pools():
     for pool in CFG.get("pools", []):
         root = expand(pool["root"])
         claims = pool.get("claims")
-        out.append((root, pool.get("checkouts", []), root / claims if claims else None))
+        out.append((root, pool.get("checkouts", []), root / claims if isinstance(claims, str) and claims else None))
     return out
 
 
@@ -382,13 +398,21 @@ def pool_build_dirs(d):
     return set(pool_of(d).get("build_dirs", BUILD_DIRS))
 
 
-def pool_checkouts():
-    """The configured pools' checkout folders, real folders with no symlink on the way."""
+def pool_whole(d):
+    """What a pool allows for a checkout of it as a whole: True (offered like any idle clean checkout), "ask" (offered
+    by number only) or False (never: only its build output goes). Anything but True or "ask" reads as False."""
+    v = pool_of(d).get("whole", True)
+    return v if v is True or v == "ask" else False
+
+
+def pool_checkouts(whole_only=False):
+    """The configured pools' checkout folders, real folders with no symlink on the way; `whole_only` leaves out the
+    pools that never delete a checkout whole."""
     found = []
     for root, patterns, _ in pools():
         for pattern in patterns:
             for d in sorted(root.glob(pattern)):
-                if d.is_dir() and plain(d) and d not in found:
+                if d.is_dir() and plain(d) and d not in found and (not whole_only or pool_whole(d)):
                     found.append(d)
     return found
 
@@ -775,6 +799,9 @@ def pool_items(states, in_use, days, cwd):
             kept_dirs.append((d, ", ".join(s["blockers"]) + f" · idle for {idle_days(s['last']):.0f} days"))
         elif idle_days(s["last"]) < days:
             kept_dirs.append((d, f"clean, but touched {idle_days(s['last']):.0f} days ago"))
+        elif not pool_whole(d):
+            kept_dirs.append((d, f"clean and idle for {idle_days(s['last']):.0f} days, but this pool deletes only its "
+                                 "build output"))
         else:
             ok[str(d)] = (d, s)
     repos = []
@@ -795,7 +822,10 @@ def pool_items(states, in_use, days, cwd):
         if extras:
             more = f" (+{len(extras) - 4})" if len(extras) > 4 else ""
             reason += " · ⚠ ignored files no build brings back: " + ", ".join(extras[:4]) + more
-        repos.append({"cat": "checkouts", "path": key, "kind": "dir", "auto": not extras, "reason": reason,
+        ask = pool_whole(d) == "ask"
+        if ask:
+            reason += " · ⚠ only by number: this pool asks first"
+        repos.append({"cat": "checkouts", "path": key, "kind": "dir", "auto": not extras and not ask, "reason": reason,
                       "measure": [key], "days": days,
                       "repo": {"worktree": s["worktree"], "main": s["main"], "extras": extras}})
     return repos, kept_dirs
@@ -810,8 +840,7 @@ def pool_builds(states, doomed, cwd, since, since_dirty, clean_label, dirty_labe
              if s and s["status_ok"] and str(d) not in doomed and not inside(cwd, [d]) and str(d) not in busy
              and not kept(d) for limit in [since_dirty if s["dirty"] else since] if s["last"] < limit]
     with ThreadPoolExecutor(8) as pool:
-        checks = list(pool.map(lambda q: (worked_since(q[0], q[2]), [o for o in build_outputs(q[0])
-                                                                      if Path(o).name in pool_build_dirs(q[0])]),
+        checks = list(pool.map(lambda q: (worked_since(q[0], q[2]), build_outputs(q[0], pool_build_dirs(q[0]))),
                                quiet))
     items = []
     for (d, dirty, limit), (touched, outs) in zip(quiet, checks):
@@ -856,13 +885,13 @@ def repo_last(repo):
                float(reflog.group(1) if reflog else 0), *top)
 
 
-def build_outputs(repo):
-    """Ignored folders of a checkout named like build output, at any depth, with no tracked file inside."""
+def build_outputs(repo, names=BUILD_DIRS):
+    """Ignored folders of a checkout named like build output (`names`), at any depth, with no tracked file inside."""
     out = git(repo, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory")
     found = []
     for e in (out or "").splitlines():
         q = Path(repo) / e.rstrip("/")
-        if (e.endswith("/") and q.name in BUILD_DIRS and plain(q) and not kept(q)
+        if (e.endswith("/") and q.name in names and plain(q) and not kept(q)
                 and git(repo, "ls-files", "--", e.rstrip("/")) == ""):
             found.append(str(q))
     return found
@@ -870,7 +899,7 @@ def build_outputs(repo):
 
 def deletable_outputs(item):
     """The plan's folders that are still ignored build output, with nothing tracked inside."""
-    current = set(build_outputs(item["path"]))
+    current = set(build_outputs(item["path"], pool_build_dirs(item["path"])))
     return [q for q in item["paths"] if q in current]
 
 
@@ -887,6 +916,93 @@ def checkout_item(repo, days, cwd):
     return {"cat": "checkout-build", "path": str(repo), "kind": "dirs", "paths": outs, "since": cutoff, "auto": True,
             "measure": outs, "reason": f"{', '.join(os.path.relpath(q, repo) for q in outs)} · untouched for "
                                        f"{idle_days(last):.0f} days · the next build or install brings them back"}
+
+
+# ---------------------------------------------------------------- device-test source copies
+
+def archive_cfg():
+    c = CFG.get("source_archives")
+    return c if isinstance(c, dict) else {}
+
+
+def scan_roots(spec=None):
+    """The folders under home searched for checkouts and source copies: `spec` (comma-separated) or the default ones."""
+    roots = [Path(os.path.expanduser(r)).resolve() for r in spec.split(",")] if spec else \
+        [HOME / r for r in DEFAULT_ROOTS if (HOME / r).is_dir()]
+    return [r for r in roots if r.is_dir() and strictly_inside(r, [HOME]) and not inside(r, PRIVATE)]
+
+
+def archive_roots(roots):
+    """The scan roots and the config's "source_archives" folders, existing ones under home, none inside another."""
+    extra = archive_cfg().get("folders")
+    out = []
+    for r in [*roots, *(expand(f).resolve() for f in extra if isinstance(f, str))] if isinstance(extra, list) else roots:
+        if r.is_dir() and strictly_inside(r, [HOME]) and not inside(r, PRIVATE) and not inside(r, out):
+            out.append(r)
+    return out
+
+
+def source_archive(d):
+    """The manifest of the device-test source copy in folder d, or None: the config's marker file (default
+    SOURCE_MARKER), a real file, naming kind "git-archive", a 40-hex commit and a number prepared_at, as device-test
+    reads it; with "source_dirs" in the config, one of those folders must exist inside it too."""
+    cfg = archive_cfg()
+    name = cfg.get("marker", SOURCE_MARKER)
+    dirs = cfg.get("source_dirs") or ["."]
+    if not isinstance(name, str) or Path(name).name != name or not name:
+        return None
+    marker = Path(d) / name
+    try:
+        rec = json.loads(marker.read_text()) if marker.is_file() and not marker.is_symlink() else None
+    except (OSError, ValueError):
+        return None
+    ok = (isinstance(rec, dict) and rec.get("kind") == "git-archive" and isinstance(rec.get("commit"), str)
+          and bool(COMMIT.fullmatch(rec["commit"])) and not isinstance(rec.get("prepared_at"), bool)
+          and isinstance(rec.get("prepared_at"), (int, float)))
+    inside_ok = isinstance(dirs, list) and any(isinstance(s, str) and not os.path.isabs(s) and ".." not in Path(s).parts
+                                               and (Path(d) / s).is_dir() for s in dirs)
+    return rec if ok and inside_ok else None
+
+
+def find_archives(roots, depth=ARCHIVE_DEPTH):
+    """Folders holding a source copy's manifest under roots, at most `depth` folders down. Clones, hidden folders,
+    build folders and bundles are not walked, nor are symlinks followed, nor the inside of a copy."""
+    found = []
+
+    def walk(d, level):
+        listing = entries(d)
+        names = {e.name for e in listing}
+        if ".git" in names:
+            return
+        if archive_cfg().get("marker", SOURCE_MARKER) in names and source_archive(d):
+            found.append(Path(d))
+            return
+        for e in listing if level < depth else []:
+            if (e.is_dir(follow_symlinks=False) and not e.name.startswith(".") and e.name not in BUILD_DIRS
+                    and not e.name.endswith(BUNDLES) and not inside(e.path, PRIVATE)):
+                walk(e.path, level + 1)
+
+    for r in roots:
+        walk(str(r), 0)
+    return found
+
+
+def archive_items(roots, days, in_use=None, cwd="/"):
+    """Device-test source copies under roots (and the config's folders) where no file changed for `days`, offered
+    whole: git archive makes them again from their commit. Not one a process holds (`in_use`: None asks the processes),
+    the folder this session runs in, a protected one."""
+    depth = archive_cfg().get("depth", ARCHIVE_DEPTH)
+    depth = depth if isinstance(depth, int) and not isinstance(depth, bool) and depth >= 1 else ARCHIVE_DEPTH
+    dirs = [d for d in find_archives(archive_roots(roots), depth) if plain(d) and not kept(d) and not inside(cwd, [d])]
+    busy = held(dirs) or set() if in_use is None else in_use
+    dirs = [d for d in dirs if str(d) not in busy]
+    cutoff = time.time() - days * DAY
+    with ThreadPoolExecutor(8) as pool:
+        checks = list(pool.map(lambda d: (touched_since(d, cutoff), keep_below(d)), dirs))
+    return [dir_item("sources", d, f"device-test source copy of {source_archive(d)['commit'][:12]} · made "
+                     f"{idle_days(source_archive(d)['prepared_at']):.0f} days ago, no file changed for {days} days · "
+                     "git archive makes it again", days=days)
+            for d, (touched, protected) in zip(dirs, checks) if not touched and not protected]
 
 
 # ---------------------------------------------------------------- Xcode, Gradle, devices, packages, caches
@@ -1123,11 +1239,50 @@ def alive(pid):
     return True
 
 
+def slot_claims(root, spec):
+    """The folders under root that the entries of a slots file name, for a pool whose "claims" is {"file", "entries",
+    "folder", "repos"}: each entry of the object at the dotted path `entries` reserves `folder` filled in with its key
+    as {id} and, for each name in its list `repos`, as {repo}. An entry that is listed is a live one. None when the
+    file is there but its shape or content is not what the spec says: which folders it reserves is then unknown."""
+    try:
+        node = json.loads(expand(spec["file"]).read_text())
+        template, repos_key = str(spec["folder"]), spec.get("repos")
+    except FileNotFoundError:
+        return set()
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    for part in [p for p in str(spec.get("entries", "")).split(".") if p]:
+        node = node.get(part) if isinstance(node, dict) else None
+    if not isinstance(node, dict):
+        return None
+    live = set()
+    for key, entry in node.items():
+        names = entry.get(repos_key) if isinstance(entry, dict) and repos_key else [""]
+        if not isinstance(entry, dict) or not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+            return None
+        for name in names:
+            try:
+                folder = template.format(id=key, repo=name)
+            except (KeyError, IndexError, ValueError):
+                return None
+            if folder not in ("", ".", "..") and os.sep not in folder:
+                live.add(str(root / folder))
+    return live
+
+
 def claimed():
-    """Checkouts a live claim in a pool's claims file reserves: a session works there. None when a claims file is
+    """Checkouts a live claim in a pool's claims reserves: a session works there. None when a claims file is
     there but cannot be read: which checkouts it reserves is then unknown."""
     live = set()
-    for _, _, claims in pools():
+    for pool in CFG.get("pools", []):
+        spec, root = pool.get("claims"), expand(pool["root"])
+        if isinstance(spec, dict):
+            reserved = slot_claims(root, spec)
+            if reserved is None:
+                return None
+            live |= reserved
+            continue
+        claims = root / spec if spec else None
         if not claims:
             continue
         try:
@@ -1199,9 +1354,7 @@ def save_plan(path, items, args):
 
 
 def scan(args):
-    roots = [Path(os.path.expanduser(r)).resolve() for r in args.roots.split(",")] if args.roots else \
-        [HOME / r for r in DEFAULT_ROOTS if (HOME / r).is_dir()]
-    roots = [r for r in roots if r.is_dir() and strictly_inside(r, [HOME]) and not inside(r, PRIVATE)]
+    roots = scan_roots(args.roots)
     cwd = os.path.realpath(os.getcwd())
     step("recordings")
     recordings, protected = recording_items(args)
@@ -1233,6 +1386,11 @@ def scan(args):
     items = [*recordings, *repos, *builds, *(r for r in results if isinstance(r, dict))]
     active = sum(1 for r in results if r == "active")
 
+    step("device-test source copies")
+    began = time.time()
+    sources = archive_items(roots, args.archive_days, cwd=cwd)
+    print(f"· {len(sources)} source copies found in {time.time() - began:.1f} s", file=sys.stderr)
+    items += sources
     step("Xcode, Gradle, devices, package managers, caches")
     gradle_from = [c for c in [*checkouts, *pool_dirs] if str(c) not in doomed]
     items += [*xcode_items(args.derived_days, doomed, in_use), *gradle_items(gradle_from, args.days),
@@ -1255,7 +1413,7 @@ def scan(args):
     if snaps:
         print(f"⚠ {snaps} Time Machine local snapshots: deleted files free their space only when those expire")
     print(f"{len(checkouts)} checkouts scanned, {active} in use (touched in the last {args.days} days) left alone")
-    configured = {"checkouts": bool(pool_dirs), "devices": bool(signed_apps_root() or db_copy_dirs())}
+    configured = {"checkouts": bool(pool_dirs), "sources": False, "devices": bool(signed_apps_root() or db_copy_dirs())}
     for cat, title in SECTIONS:
         rows = [i for i in items if i["cat"] == cat]
         if not configured.get(cat, True) and not rows:
@@ -1303,10 +1461,15 @@ def fenced(item):
             is_kapture(path.name) and strictly_inside(p, recording_roots())
             or is_recording(path.name) and strictly_inside(p, [MOVIES, *(v for v, _ in vids)]))
     if cat == "checkouts":
-        return kind == "dir" and path in pool_checkouts()
+        return kind == "dir" and path in pool_checkouts(whole_only=True)
     if cat == "checkout-build":
+        names = pool_build_dirs(path)
         return (kind == "dirs" and (path / ".git").exists() and bool(item["paths"])
-                and all(strictly_inside(q, [p]) and Path(q).name in BUILD_DIRS for q in item["paths"]))
+                and all(strictly_inside(q, [p]) and Path(q).name in names for q in item["paths"]))
+    if cat == "sources":
+        home = next((r for r in archive_roots(scan_roots(ROOTS_SPEC)) if inside(path, [r])), None)
+        return (kind == "dir" and home is not None and source_archive(path) is not None
+                and not any((q / ".git").exists() for q in [path, *path.parents] if inside(q, [home])))
     if cat == "xcode":
         return kind == "dir" and (parent == DERIVED or parent.parent == XCODE and parent.name.endswith("DeviceSupport"))
     if cat == "gradle":
@@ -1348,6 +1511,11 @@ def recheck(item):
     if item["cat"] == "cache":
         t = touched_since(p, time.time() - item["hours"] * 3600)
         return f"used recently ({short(t)})" if t else None
+    if item["cat"] == "sources":
+        if inside(os.path.realpath(os.getcwd()), [p]):
+            return "the folder this session runs in"
+        t = touched_since(p, time.time() - item["days"] * DAY)
+        return f"touched recently ({short(t)})" if t else busy_now(p, fresh=True)
     if "last_access" in item and derived_info(p)[1] > item["last_access"] + 1:
         return "used by Xcode after the scan"
     if item["cat"] in ("xcode", "gradle", "devices"):  # a build, a Gradle daemon or a test running from it
@@ -1460,6 +1628,8 @@ def clean(args):
     if time.time() - plan["created"] > PLAN_TTL:
         sys.exit("the plan is older than 24 hours: scan again")
     configure(plan.get("config"), read_block(plan.get("config")))  # the fences of the config the scan used
+    global ROOTS_SPEC
+    ROOTS_SPEC = (plan.get("args") or {}).get("roots")
     items = plan["items"]
     if args.all_safe:
         chosen = [i for i in items if i["auto"]]
@@ -1646,6 +1816,8 @@ def main():
                    help="pool checkouts' build output: calendar days untouched (1 = not touched today)")
     s.add_argument("--dirty-checkout-days", type=at_least_one, default=7,
                    help="the same, for pool checkouts with uncommitted changes")
+    s.add_argument("--archive-days", type=at_least_one, default=3,
+                   help="days no file of a device-test source copy may have changed before it is offered")
     s.add_argument("--derived-days", type=at_least_one, default=7, help="days a DerivedData folder must be unused")
     s.add_argument("--cache-hours", type=at_least_one, default=24, help="hours a ~/Library/Caches entry must be unused")
     s.add_argument("--recording-days", type=at_least_one, default=7, help="days before a recording is offered")
@@ -1657,7 +1829,7 @@ def main():
     pick = c.add_mutually_exclusive_group(required=True)
     pick.add_argument("--ids", help="e.g. 1,4,7-12: the only way to delete TO LOOK AT and ⚠ items")
     pick.add_argument("--all-safe", action="store_true", help="every safe item")
-    pick.add_argument("--cat", help="recordings,checkouts,checkout-build,xcode,gradle,devices,packages,cache "
+    pick.add_argument("--cat", help="recordings,checkouts,checkout-build,sources,xcode,gradle,devices,packages,cache "
                                     "(their safe items)")
     c.add_argument("--dry-run", action="store_true")
     n = sub.add_parser("nightly", help="unattended: regenerable build output, Kap's old temp recordings, idle worktrees "

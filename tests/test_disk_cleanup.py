@@ -324,6 +324,194 @@ def test_idle_clean_pool_checkout_goes_whole_and_dirty_or_claimed_ones_are_kept(
         assert not dc.fenced({"cat": "checkouts", "path": str(pool), "kind": "dir"})
 
 
+def with_ignored(name, parent, ignore="node_modules/\n.build/\n.Artifacts/\n"):
+    """A pool checkout idle for 30 days that ignores .build and .Artifacts too, with some of each."""
+    r, g = repo(name, parent)
+    write(r / ".gitignore", ignore)
+    g("commit", "-qam", "ignore more")
+    write(r / "Code/.build/debug/x.o")
+    write(r / ".Artifacts/Gradle/x.jar")
+    age(r)
+    return r
+
+
+def test_pool_build_dirs_can_name_folders_outside_the_default_list_and_only_those_go():
+    pool = H / "pool-names"
+    with configured({"pools": [{"root": "~/pool-names", "checkouts": ["slot-*"],
+                                "build_dirs": ["node_modules", ".build", ".Artifacts"]}]}):
+        r = with_ignored("slot-a", pool)
+        states = {d: dc.repo_state(d) for d in dc.pool_checkouts()}
+        items = dc.pool_builds(states, [], "/", dc.midnight(0), dc.midnight(6), "clean", "dirty")
+        assert len(items) == 1, items
+        assert sorted(os.path.relpath(q, r) for q in items[0]["paths"]) == [".Artifacts", "Code/.build", "node_modules"]
+        dc.processes = lambda fresh=False: ""
+        assert dc.recheck(items[0]) is None, dc.recheck(items[0])
+        assert dc.fenced(items[0])
+        assert dc.delete(items[0]) is None
+        assert not (r / ".build").exists() and not (r / "Code/.build").exists() and not (r / ".Artifacts").exists()
+        assert (r / "src.js").exists()
+    with configured({"pools": [{"root": "~/pool-names", "checkouts": ["slot-*"], "build_dirs": ["build"]}]}):
+        stray = {"cat": "checkout-build", "path": str(r), "kind": "dirs", "paths": [str(r / "Code/.build")]}
+        assert not dc.fenced(stray), "a folder outside the pool's build_dirs is outside the fence, whatever the plan says"
+    with configured({"pools": [{"root": "~/pool-names", "checkouts": ["slot-*"]}]}):
+        r = with_ignored("slot-b", pool)
+        states = {d: dc.repo_state(d) for d in dc.pool_checkouts() if d.name == "slot-b"}
+        items = dc.pool_builds(states, [], "/", dc.midnight(0), dc.midnight(6), "clean", "dirty")
+        assert [os.path.relpath(q, r) for q in items[0]["paths"]] == ["node_modules"], "the default list stays"
+
+
+def test_a_pool_that_never_deletes_whole_offers_only_its_build_output_and_one_that_asks_offers_by_number():
+    pool = H / "pool-whole"
+    block = {"pools": [{"root": "~/pool-whole", "checkouts": ["keep-*"], "whole": False},
+                       {"root": "~/pool-whole", "checkouts": ["ask-*"], "whole": "ask"},
+                       {"root": "~/pool-whole", "checkouts": ["free-*"]}]}
+    with configured(block):
+        for n in ("keep-1", "ask-1", "free-1"):
+            pushed(n, pool)
+        dirs = dc.pool_checkouts()
+        states = {d: dc.repo_state(d) for d in dirs}
+        dc.processes = lambda fresh=False: ""
+        repos, kept_dirs = dc.pool_items(states, set(), 20, "/")
+        got = {Path(r["path"]).name: r["auto"] for r in repos}
+        assert got == {"ask-1": False, "free-1": True}, got
+        assert "only its build output" in dict((d.name, w) for d, w in kept_dirs)["keep-1"], kept_dirs
+        assert next(r for r in repos if r["path"].endswith("ask-1"))["reason"].endswith("only by number: this pool asks first")
+        fence = lambda n: dc.fenced({"cat": "checkouts", "path": str(pool / n), "kind": "dir"})
+        assert fence("free-1") and fence("ask-1") and not fence("keep-1")
+        builds = dc.pool_builds(states, [], "/", dc.midnight(0), dc.midnight(6), "clean", "dirty")
+        assert sorted(Path(b["path"]).name for b in builds) == ["ask-1", "free-1", "keep-1"], builds
+        whole, _ = dc.nightly_checkouts(states, set(), "/")
+        assert whole == [], "no pool opts in to the nightly deletion"
+
+
+def test_claims_can_be_a_slots_file_that_reserves_the_folders_its_entries_name():
+    pool = H / "pool-slots"
+    slots = H / "slots.json"
+    spec = {"file": "~/slots.json", "entries": "slots", "folder": "{repo}-{id}", "repos": "repos"}
+    with configured({"pools": [{"root": "~/pool-slots", "checkouts": ["app-*", "web-*"], "claims": spec}]}):
+        for n in ("app-1", "app-2", "web-2", "app-3"):
+            pushed(n, pool)
+        dc.processes = lambda fresh=False: ""
+        assert dc.claimed() == set(), "no slots file: nothing reserved"
+        slots.write_text(json.dumps({"slots": {"1": {"repos": ["app"]}, "2": {"repos": ["app", "web"]}},
+                                     "released_units": {"3": {"repos": ["app"]}}}))
+        want = {str(pool / n) for n in ("app-1", "app-2", "web-2")}
+        assert dc.claimed() == want, dc.claimed()
+        dirs = dc.pool_checkouts()
+        assert dc.held(dirs) == want
+        states = {d: dc.repo_state(d) for d in dirs}
+        repos, kept_dirs = dc.pool_items(states, dc.held(dirs), 20, "/")
+        assert [Path(r["path"]).name for r in repos] == ["app-3"], "a slot's checkouts stay whole"
+        builds = dc.pool_builds(states, [], "/", dc.midnight(0), dc.midnight(6), "", "", dc.held(dirs))
+        assert [Path(b["path"]).name for b in builds] == ["app-3"], "and keep their build output"
+        assert dc.busy_now(pool / "app-2") == "a running process uses it, or a session claimed it"
+        slots.write_text("{not json")
+        assert dc.claimed() is None and dc.held(dirs) is None, "an unreadable file reserves everything"
+        slots.write_text(json.dumps({"slots": ["x"]}))
+        assert dc.claimed() is None
+        slots.write_text(json.dumps({"slots": {"../x": {"repos": ["app"]}, "4": {"repos": ["a/b"]}}}))
+        assert dc.claimed() == set(), "an entry cannot name a folder outside the pool"
+
+
+MARKER = ".devtest-source-archive.json"
+
+
+def archive(path, sha="a" * 40, marker=MARKER, **manifest):
+    """A device-test source copy idle for 30 days: its manifest and one source file under apps/mobile."""
+    write(path / "apps/mobile/src.kt")
+    write(path / marker, json.dumps({"kind": "git-archive", "commit": sha, "prepared_at": OLD, **manifest}))
+    age(path)
+    return path
+
+
+def test_source_archives_are_offered_whole_when_untouched_and_their_manifest_is_valid():
+    root = H / "src-archives"
+    old = archive(root / "user/T-1/run/g1/build-aaa")
+    recent = archive(root / "user/T-2/run/build-bbb")
+    write(recent / "apps/mobile/build/out.o")  # a build wrote here today
+    archive(root / "user/T-3/build-ccc", sha="xyz")
+    archive(root / "user/T-4/build-ddd", prepared_at="yesterday")
+    archive(root / "user/T-5/build-eee", kind="zip")
+    linked = archive(root / "user/T-6/build-fff")
+    (linked / MARKER).unlink()
+    (linked / MARKER).symlink_to(old / MARKER)
+    protected = archive(root / "user/T-7/build-ggg")
+    write(protected / "apps/mobile/notes" / dc.KEEP, "")
+    age(protected)
+    deep = archive(root / "a/b/c/d/e/f/g/h/i/build-hhh")  # ten folders down
+    edge = archive(root / "a/b/c/d/e/f/g/build-iii")  # eight
+    node = archive(root / "user/T-8/node_modules/pkg/build-jjj")
+    inside, _ = repo("clone-with-copy", root)
+    archive(inside / "tmp/build-kkk")
+    dc.processes = lambda fresh=False: ""
+    found = {Path(i["path"]).name: i for i in dc.archive_items([root], 3)}
+    assert sorted(found) == ["build-aaa", "build-iii"], sorted(found)
+    assert found["build-aaa"]["cat"] == "sources" and found["build-aaa"]["auto"], found
+    assert "a" * 12 in found["build-aaa"]["reason"] and "30 days" in found["build-aaa"]["reason"], found
+    assert {Path(i["path"]).name for i in dc.archive_items([root], 3, in_use={str(old)})} == {"build-iii"}
+    assert {Path(i["path"]).name for i in dc.archive_items([root], 40)} == set(), "newer than the limit"
+    assert deep.is_dir() and node.is_dir() and edge.is_dir()
+
+
+def test_source_archives_follow_the_configs_marker_source_dirs_and_folders():
+    near, far = H / "src-near", H / "elsewhere/copies"
+    archive(near / "x/c1", marker=".my-marker.json")
+    archive(near / "x/c2")
+    (archive(near / "x/c3") / "apps/mobile/src.kt").unlink()
+    (near / "x/c3/apps/mobile").rmdir()
+    age(near / "x/c3")
+    archive(far / "c4")
+    block = {"source_archives": {"marker": ".my-marker.json", "source_dirs": ["apps/mobile", "KMP"],
+                                 "folders": ["~/elsewhere"], "depth": 4}}
+    with configured(block):
+        assert [Path(i["path"]).name for i in dc.archive_items([near], 3)] == ["c1"]
+    with configured({"source_archives": {"source_dirs": ["KMP"]}}):
+        assert dc.archive_items([near], 3) == [], "none of the source folders exists"
+    with configured({"source_archives": {"source_dirs": ["apps/mobile", "KMP"], "folders": ["~/elsewhere"]}}):
+        got = sorted(Path(i["path"]).name for i in dc.archive_items([near], 3))
+        assert got == ["c2", "c4"], got  # c3 lost its source folder
+        assert dc.archive_roots([near]) == [near, H / "elsewhere"]
+    assert [Path(i["path"]).name for i in dc.archive_items([near], 3)] == ["c2", "c3"], "no source_dirs: any manifest"
+
+
+def test_a_source_archive_goes_only_inside_its_fence_and_not_when_touched_or_held_after_the_scan():
+    root = H / "code/user-copies"
+    dc.MIN_SIZE = 0
+    a, b, c = (archive(root / n) for n in ("build-one", "build-two", "build-three"))
+    items = dc.number([i for i in dc.archive_items([root], 3)])
+    assert len(items) == 3, items
+    by = {Path(i["path"]).name: i for i in items}
+    dc.processes = lambda fresh=False: ""
+    assert all(dc.fenced(i) for i in items) and all(dc.recheck(i) is None for i in items)
+    write(b / "apps/mobile/build/new.o")  # a build runs in it after the scan
+    assert dc.recheck(by["build-two"]), "touched after the scan"
+    dc.processes = lambda fresh=False: f"java\n{c}/apps/mobile\n"
+    assert dc.recheck(by["build-three"]) == "a running process uses it, or a session claimed it"
+    dc.processes = lambda fresh=False: ""
+    # the fence: a marker is needed, in a valid manifest, under the roots, and never in a clone
+    plain_dir = root / "no-marker"
+    write(plain_dir / "x")
+    fence = lambda p: dc.fenced({"cat": "sources", "path": str(p), "kind": "dir"})
+    assert fence(a) and not fence(plain_dir) and not fence(root) and not fence(H / "Downloads")
+    clone, _ = repo("fence-clone", root)
+    write(clone / MARKER, json.dumps({"kind": "git-archive", "commit": "b" * 40, "prepared_at": OLD}))
+    assert not fence(clone), "a clone is no source copy"
+    (a / MARKER).write_text("{}")
+    assert not fence(a), "a manifest that no longer checks out"
+    # clean deletes the untouched copy and leaves the touched one
+    plan = TMP / "plan-sources.json"
+    archive(a)
+    archive(b)
+    items = dc.number(dc.archive_items([root], 3))
+    dc.save_plan(plan, items, argparse.Namespace(roots=None))
+    write(b / "apps/mobile/build/new2.o")
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        dc.clean(argparse.Namespace(plan=str(plan), all_safe=True, cat=None, ids=None, dry_run=False))
+    assert not a.exists() and b.is_dir() and not c.exists(), out.getvalue()
+    assert "skipped" in out.getvalue()
+
+
 NIGHT = argparse.Namespace(idle_hours=8, days=14, dirty_checkout_days=7, derived_days=7, kap_days=5,
                            kap_exported_days=2, dry_run=False)
 

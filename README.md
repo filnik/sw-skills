@@ -465,7 +465,8 @@ Without touching code:
 
 The lists at the top of `skills/disk-cleanup/scripts/disk_cleanup.py`:
 
-- `BUILD_DIRS`: the ignored build folders deleted in idle checkouts (add `.svelte-kit`, `.angular`, …);
+- `BUILD_DIRS`: the ignored build folders deleted in idle checkouts (add `.svelte-kit`, `.angular`, …); a pool of the
+  config can name its own folders with `build_dirs`, any name (`.build`, `.cxx`), without touching the code;
 - `DEFAULT_ROOTS`: the folders under home searched for checkouts when `--roots` is not given;
 - `CACHE_SKIP`: `~/Library/Caches` entries never proposed;
 - `LOOSE`: the folders searched for files of 1 GB or more;
