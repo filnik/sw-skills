@@ -903,6 +903,127 @@ def test_gradle_versions_pinned_in_a_monorepo_subfolder_are_used_and_those_insid
     assert mine == {"gradle-3.2-bin", "gradle-3.3-bin"}, mine
 
 
+IDE_ROOTS = [H / "Library/Caches/Google", H / "Library/Caches/JetBrains", H / "Library/Logs/Google",
+             H / "Library/Logs/JetBrains", H / ".cache/Google", H / ".cache/JetBrains"]
+STUDIO = TMP / "apps/Android Studio.app/Contents/Resources/product-info.json"
+
+
+def ide_world():
+    """No IDE installed and no IDE folder yet: the app, Toolbox and /opt folders point into the temporary folder."""
+    for d in [*IDE_ROOTS, TMP / "apps", TMP / "toolbox", TMP / "opt", H / "Applications",
+              H / "Library/Application Support/Google", H / "Library/Application Support/JetBrains"]:
+        shutil.rmtree(d, ignore_errors=True)
+    dc.IDE_APP_DIRS, dc.IDE_TOOLBOX, dc.IDE_OPT = [TMP / "apps"], [TMP / "toolbox/apps"], TMP / "opt"
+    dc.MIN_SIZE = 0
+    dc.processes = lambda fresh=False: ""
+
+
+def install(path, name):
+    write(path, json.dumps({"name": "IDE", "dataDirectoryName": name}))
+
+
+def ide_folder(root, name, ts=OLD):
+    write(root / name / "data.bin")
+    age(root / name, ts)
+    return root / name
+
+
+def ide_paths(days=14):
+    return {Path(i["path"]).relative_to(H).as_posix(): i for i in dc.ide_items(days)}
+
+
+def test_an_old_ide_version_is_offered_for_cache_and_log_and_the_installed_one_is_not():
+    ide_world()
+    install(STUDIO, "AndroidStudio2026.2.2")
+    for root in ("Library/Caches/Google", "Library/Logs/Google"):
+        ide_folder(H / root, "AndroidStudio2026.1.4")
+        ide_folder(H / root, "AndroidStudio2026.2.2")
+    found = ide_paths()
+    assert set(found) == {"Library/Caches/Google/AndroidStudio2026.1.4", "Library/Logs/Google/AndroidStudio2026.1.4"}
+    cache, log = found["Library/Caches/Google/AndroidStudio2026.1.4"], found["Library/Logs/Google/AndroidStudio2026.1.4"]
+    assert cache["reason"].startswith("AndroidStudio2026.1.4 cache · installed: AndroidStudio2026.2.2"), cache
+    assert log["reason"].startswith("AndroidStudio2026.1.4 logs · installed: AndroidStudio2026.2.2"), log
+    assert cache["cat"] == "ide" and cache["auto"] and dc.fenced(cache) and dc.recheck(cache) is None
+
+
+def test_ide_installs_are_found_in_home_applications_toolbox_and_opt_and_linux_cache_folders():
+    ide_world()
+    dc.IDE_APP_DIRS = [TMP / "apps", H / "Applications"]
+    install(H / "Applications/PyCharm.app/Contents/Resources/product-info.json", "PyCharm2026.2")
+    install(TMP / "toolbox/apps/IDEA-U/ch-0/262.1/IntelliJ IDEA.app/Contents/Resources/product-info.json",
+            "IntelliJIdea2026.2")
+    install(TMP / "toolbox/apps/WebStorm/ch-0/262.1/product-info.json", "WebStorm2026.2")
+    install(TMP / "opt/goland/product-info.json", "GoLand2026.2")
+    for root, name in (("Library/Caches/JetBrains", "PyCharm2025.3"), (".cache/JetBrains", "IntelliJIdea2025.3"),
+                       (".cache/JetBrains", "WebStorm2025.3"), (".cache/JetBrains", "GoLand2025.3"),
+                       (".cache/JetBrains", "CLion2025.3"), (".cache/JetBrains", "PyCharm2026.2")):
+        ide_folder(H / root, name)
+    assert set(ide_paths()) == {"Library/Caches/JetBrains/PyCharm2025.3", ".cache/JetBrains/IntelliJIdea2025.3",
+                                ".cache/JetBrains/WebStorm2025.3", ".cache/JetBrains/GoLand2025.3"}, ide_paths()
+
+
+def test_an_ide_product_with_no_install_found_is_not_offered():
+    ide_world()
+    ide_folder(H / "Library/Caches/JetBrains", "PyCharm2025.3")
+    assert ide_paths() == {}, "no install at all: the scan may have missed one"
+    install(STUDIO, "AndroidStudio2026.2.2")
+    assert ide_paths() == {}, "another product is installed, not this one"
+
+
+def test_an_ide_folder_with_a_recent_file_or_a_running_process_is_not_offered_and_one_that_changes_later_is_kept():
+    ide_world()
+    install(STUDIO, "AndroidStudio2026.2.2")
+    busy = ide_folder(H / "Library/Caches/Google", "AndroidStudio2025.1.1")
+    fresh = ide_folder(H / "Library/Logs/Google", "AndroidStudio2025.1.1")
+    ok = ide_folder(H / "Library/Caches/Google", "AndroidStudio2025.2.1")
+    write(fresh / "idea.log")
+    assert set(ide_paths()) == {"Library/Caches/Google/AndroidStudio2025.1.1", "Library/Caches/Google/AndroidStudio2025.2.1"}
+    dc.processes = lambda fresh=False: f"studio\n{busy}/index.db\n"
+    assert set(ide_paths()) == {"Library/Caches/Google/AndroidStudio2025.2.1"}
+    assert "running process" in dc.recheck(dc.dir_item("ide", busy, "x", days=14))
+    dc.processes = lambda fresh=False: ""
+    item = ide_paths()["Library/Caches/Google/AndroidStudio2025.2.1"]
+    write(ok / "new.bin")
+    assert "modified after the scan" in dc.recheck(item)
+    assert "touched recently" in dc.recheck({k: v for k, v in item.items() if k != "mtime"})
+
+
+def test_ide_config_folders_and_names_that_are_no_version_are_never_offered():
+    ide_world()
+    install(STUDIO, "AndroidStudio2026.2.2")
+    config = ide_folder(H / "Library/Application Support/Google", "AndroidStudio2026.1.4")
+    ide_folder(H / "Library/Application Support/JetBrains", "PyCharm2025.3")
+    for name in ("Daemon", "Chrome", "AndroidStudio", "AndroidStudio2026", "AndroidStudio2026.1.4.bak"):
+        ide_folder(H / "Library/Caches/Google", name)
+    assert ide_paths() == {}
+    item = {"cat": "ide", "path": str(config), "kind": "dir", "mtime": dc.mtime(config), "days": 14}
+    assert not dc.fenced(item) and "fence" in dc.recheck(item)
+
+
+def test_clean_deletes_a_stale_ide_folder_only_while_it_is_stale_and_inside_the_ide_folders():
+    ide_world()
+    install(STUDIO, "AndroidStudio2026.2.2")
+    old = ide_folder(H / "Library/Caches/Google", "AndroidStudio2026.1.4")
+    back = ide_folder(H / "Library/Logs/Google", "AndroidStudio2026.1.4")
+    cur = ide_folder(H / "Library/Caches/Google", "AndroidStudio2026.2.2")
+    items = dc.number(list(dc.ide_items(14)))
+    assert len(items) == 2
+    plan = TMP / "ide-plan.json"
+    dc.save_plan(plan, items, argparse.Namespace())
+    shutil.rmtree(TMP / "apps")
+    install(STUDIO, "AndroidStudio2026.1.4")  # the old version is installed again
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        dc.clean(argparse.Namespace(plan=str(plan), all_safe=True, cat=None, ids=None, dry_run=False))
+    assert old.exists() and back.exists() and "skipped" in out.getvalue(), out.getvalue()
+    shutil.rmtree(TMP / "apps")
+    install(STUDIO, "AndroidStudio2026.2.2")
+    with contextlib.redirect_stdout(io.StringIO()):
+        dc.clean(argparse.Namespace(plan=str(plan), all_safe=False, cat="ide", ids=None, dry_run=False))
+    assert not old.exists() and not back.exists() and cur.exists()
+    assert not dc.fenced({"cat": "ide", "path": str(H / "Library/Caches/AndroidStudio2026.1.4"), "kind": "dir"})
+
+
 if __name__ == "__main__":
     try:
         for name, fn in list(globals().items()):

@@ -136,6 +136,13 @@ ALLOWED_COMMANDS = {"packages": set(TOOLS) | set(DOCKER), "xcode": {"simctl"}}
 # ~/Library/Caches entries left alone: installs living there, IDE local history, caches packages empties by tool.
 CACHE_SKIP = {"ms-playwright", "ms-playwright-mcp", "Cypress", "pypoetry", "Google", "JetBrains",
               "Yarn", "pip", "Homebrew", "CocoaPods", "pnpm"}
+# Per-version IDE folders (<dataDirectoryName>) of IntelliJ-based IDEs under these parents; on Linux the logs sit in the cache.
+IDE_PARENTS = [CACHES / "Google", CACHES / "JetBrains", LIB / "Logs/Google", LIB / "Logs/JetBrains",
+               HOME / ".cache/Google", HOME / ".cache/JetBrains"]
+IDE_VERSION = re.compile(r"^([A-Za-z]+)(\d{4}\.\d+(?:\.\d+)?)$")
+IDE_APP_DIRS = [Path("/Applications"), HOME / "Applications"]
+IDE_TOOLBOX = [LIB / "Application Support/JetBrains/Toolbox/apps", HOME / ".local/share/JetBrains/Toolbox/apps"]
+IDE_OPT = Path("/opt")
 WRAPPER = re.compile(r"distributionUrl=.*gradle-(\d[\w.]*?(?:-rc-\d+)?)-(?:bin|all)\.zip")
 SECTIONS = [
     ("recordings", "RECORDINGS · Kapture videos, videos in ~/Movies (OBS) and in the video folders of the config, "
@@ -154,6 +161,7 @@ SECTIONS = [
                 "but the newest"),
     ("packages", "PACKAGES · package-manager caches, emptied by the tool's own command"),
     ("cache", "CACHES · ~/Library/Caches entries unused for {cache_hours} h (Apple's and installs left out)"),
+    ("ide", "IDE LEFTOVERS · caches and logs of IDE versions no longer installed, untouched for {days} days"),
     ("look", "TO LOOK AT · never in --all-safe, only by number"),
 ]
 BIG, MIN_SIZE, DAY, PLAN_TTL = 1 << 30, 1 << 20, 86400, 86400
@@ -1194,6 +1202,71 @@ def cache_items(hours):
                    "kind": "dir" if p.is_dir() else "file"}
 
 
+def toolbox_infos(root, depth=6):
+    """The product-info.json files in a Toolbox apps folder, a few levels down; an .app is not entered."""
+    found, level = [], [root]
+    for _ in range(depth):
+        below = []
+        for d in level:
+            for e in entries(d):
+                if e.name.endswith(".app"):
+                    found.append(Path(e.path) / "Contents/Resources/product-info.json")
+                elif e.name == "product-info.json":
+                    found.append(Path(e.path))
+                elif e.is_dir(follow_symlinks=False):
+                    below.append(e.path)
+        level = below
+    return found
+
+
+def installed_ides():
+    """The dataDirectoryName of every installed IntelliJ-based IDE found in the app folders, Toolbox and /opt."""
+    infos = [Path(e.path) / "Contents/Resources/product-info.json" for d in IDE_APP_DIRS for e in entries(d)
+             if e.name.endswith(".app")]
+    infos += [Path(e.path) / "product-info.json" for e in entries(IDE_OPT)]
+    infos += [i for root in IDE_TOOLBOX for i in toolbox_infos(root)]
+    names = set()
+    for info in infos:
+        try:
+            name = json.loads(info.read_text()).get("dataDirectoryName")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if isinstance(name, str):
+            names.add(name)
+    return names
+
+
+def ide_stale(name, installed):
+    """The installed dataDirectoryNames of the same product when `name` is a version folder none of them uses, else
+    None. No install of the product found: unknown, because the scan may have missed an unusual install path."""
+    m = IDE_VERSION.match(name)
+    if not m or name in installed:
+        return None
+    return sorted(n for n in installed if IDE_VERSION.match(n) and IDE_VERSION.match(n).group(1) == m.group(1)) or None
+
+
+def ide_items(days):
+    """Cache and log folders of IDE versions that are gone while another version of the product is installed: the
+    IDE makes them again. The settings and plugins under Application Support are never looked at."""
+    installed = installed_ides()
+    found = [(d, same) for root in IDE_PARENTS for d in subdirs(root)
+             if (same := ide_stale(d.name, installed)) and plain(d) and not kept(d)]
+    if not found:
+        return
+    with ThreadPoolExecutor(8) as pool:
+        touched = list(pool.map(lambda f: touched_since(f[0], time.time() - days * DAY), found))
+    busy = held([d for d, _ in found])
+    if busy is None:
+        print("· running processes or a claims file not readable here: clean checks them before each delete",
+              file=sys.stderr)
+        busy = set()
+    for (d, same), t in zip(found, touched):
+        if not t and str(d) not in busy:
+            what = "logs" if inside(d, [LIB / "Logs"]) else "cache"
+            yield dir_item("ide", d, f"{d.name} {what} · installed: {', '.join(same)} · the IDE makes it again",
+                           days=days)
+
+
 def look_items(listed=()):
     """Big files and folders at the top of Downloads and Desktop, big files at the top of Documents, Xcode archives."""
     found = [e for root in LOOSE for e in entries(root)]
@@ -1407,7 +1480,7 @@ def scan(args):
     gradle_from = [c for c in [*checkouts, *pool_dirs] if str(c) not in doomed]
     items += [*xcode_items(args.derived_days, doomed, in_use), *gradle_items(gradle_from, args.days),
               *signed_app_items(doomed, args.days, pool_dirs), *db_copies(), *package_items(),
-              *cache_items(args.cache_hours), *look_items({r["path"] for r in recordings})]
+              *cache_items(args.cache_hours), *ide_items(args.days), *look_items({r["path"] for r in recordings})]
     step("measuring (a minute or two)")
     items = number(items)
     nongit = [d for d, s in states.items() if s is None]
@@ -1425,7 +1498,8 @@ def scan(args):
     if snaps:
         print(f"⚠ {snaps} Time Machine local snapshots: deleted files free their space only when those expire")
     print(f"{len(checkouts)} checkouts scanned, {active} in use (touched in the last {args.days} days) left alone")
-    configured = {"checkouts": bool(pool_dirs), "sources": False, "devices": bool(signed_apps_root() or db_copy_dirs())}
+    configured = {"checkouts": bool(pool_dirs), "sources": False, "devices": bool(signed_apps_root() or db_copy_dirs()),
+                  "ide": False}
     for cat, title in SECTIONS:
         rows = [i for i in items if i["cat"] == cat]
         if not configured.get(cat, True) and not rows:
@@ -1492,6 +1566,8 @@ def fenced(item):
         return kind == "dir" and (parent == signed_apps_root() or parent in db_copy_dirs())
     if cat == "cache":
         return parent == CACHES and path in set(cache_entries())
+    if cat == "ide":
+        return kind == "dir" and parent in IDE_PARENTS and bool(IDE_VERSION.match(path.name))
     if cat == "look":
         return (parent in LOOSE or parent == DOCUMENTS and kind == "file"
                 or path.suffix == ".xcarchive" and parent.parent == ARCHIVES)
@@ -1526,6 +1602,11 @@ def recheck(item):
     if item["cat"] == "sources":
         if inside(os.path.realpath(os.getcwd()), [p]):
             return "the folder this session runs in"
+        t = touched_since(p, time.time() - item["days"] * DAY)
+        return f"touched recently ({short(t)})" if t else busy_now(p, fresh=True)
+    if item["cat"] == "ide":
+        if not ide_stale(p.name, installed_ides()):
+            return "its version is installed, or no install of that product is found"
         t = touched_since(p, time.time() - item["days"] * DAY)
         return f"touched recently ({short(t)})" if t else busy_now(p, fresh=True)
     if "last_access" in item and derived_info(p)[1] > item["last_access"] + 1:
@@ -1822,7 +1903,7 @@ def main():
     s.add_argument("--roots", help="comma-separated folders under your home holding your checkouts (default: " +
                                    ", ".join("~/" + r for r in DEFAULT_ROOTS) + ", the ones that exist)")
     s.add_argument("--days", type=at_least_one, default=14,
-                   help="days a checkout outside the pools must be untouched; also the Gradle build cache and signed apps")
+                   help="days a checkout outside the pools must be untouched; also the Gradle build cache, signed apps and IDE leftovers")
     s.add_argument("--pool-days", type=at_least_one, default=20, help="days a pool checkout must be idle to go whole")
     s.add_argument("--checkout-days", type=at_least_one, default=1,
                    help="pool checkouts' build output: calendar days untouched (1 = not touched today)")
@@ -1841,7 +1922,7 @@ def main():
     pick = c.add_mutually_exclusive_group(required=True)
     pick.add_argument("--ids", help="e.g. 1,4,7-12: the only way to delete TO LOOK AT and ⚠ items")
     pick.add_argument("--all-safe", action="store_true", help="every safe item")
-    pick.add_argument("--cat", help="recordings,checkouts,checkout-build,sources,xcode,gradle,devices,packages,cache "
+    pick.add_argument("--cat", help="recordings,checkouts,checkout-build,sources,xcode,gradle,devices,packages,cache,ide "
                                     "(their safe items)")
     c.add_argument("--dry-run", action="store_true")
     n = sub.add_parser("nightly", help="unattended: regenerable build output, Kap's old temp recordings, idle worktrees "

@@ -1,6 +1,6 @@
 ---
 name: disk-cleanup
-description: Frees disk space on a developer's machine without losing work - finds old screen recordings (Kapture, OBS, Kap's temp files), the ignored build output (node_modules, build, target, .venv, .gradle…) of git checkouts nobody touched for a while, clean idle checkouts of a configured pool, device-test source copies nobody touched for days, stale Xcode DerivedData and device symbols, unavailable simulators, Gradle versions no project uses, package-manager caches (npm, yarn, pnpm, pip, Homebrew, CocoaPods, Docker), idle ~/Library/Caches entries and huge files in Downloads and Desktop. Prints a numbered report with sizes and deletes only what the user picks, re-checking each item right before; an optional nightly mode removes only regenerable build output and, in a pool that opts in, idle clean worktrees. macOS first, works on Linux. Use for "/disk-cleanup", "disk full", "free up space", "what is taking up space", "clean the disk", "delete the Kapture recordings", "disco pieno", "libera spazio", "pulisci il disco", "cosa occupa spazio", "non ho più spazio". Not for cleaning a single project's build (run its own clean task) or deleting personal files the user has not looked at.
+description: Frees disk space on a developer's machine without losing work - finds old screen recordings (Kapture, OBS, Kap's temp files), the ignored build output (node_modules, build, target, .venv, .gradle…) of git checkouts nobody touched for a while, clean idle checkouts of a configured pool, device-test source copies nobody touched for days, stale Xcode DerivedData and device symbols, unavailable simulators, Gradle versions no project uses, package-manager caches (npm, yarn, pnpm, pip, Homebrew, CocoaPods, Docker), idle ~/Library/Caches entries, caches and logs of IDE versions no longer installed and huge files in Downloads and Desktop. Prints a numbered report with sizes and deletes only what the user picks, re-checking each item right before; an optional nightly mode removes only regenerable build output and, in a pool that opts in, idle clean worktrees. macOS first, works on Linux. Use for "/disk-cleanup", "disk full", "free up space", "what is taking up space", "clean the disk", "delete the Kapture recordings", "disco pieno", "libera spazio", "pulisci il disco", "cosa occupa spazio", "non ho più spazio". Not for cleaning a single project's build (run its own clean task) or deleting personal files the user has not looked at.
 ---
 
 # disk-cleanup
@@ -78,7 +78,7 @@ deletion. Options, every threshold at least 1:
 
 - `--roots ~/work,~/oss`: folders under home holding the checkouts (default the existing ones of ~/Documents,
   ~/Developer, ~/Projects, ~/code, ~/src, ~/dev);
-- `--days 14`: how long a checkout outside the pools must be untouched; also the Gradle build cache and signed apps;
+- `--days 14`: how long a checkout outside the pools must be untouched; also the Gradle build cache, signed apps and IDE leftovers;
 - `--archive-days 3`: how long no file of a device-test source copy may have changed before it is offered;
 - `--pool-days 20`: how long a pool checkout must be clean and idle to go whole;
 - `--checkout-days 1` (not touched today) and `--dirty-checkout-days 7`: when a pool checkout's build output goes;
@@ -99,7 +99,8 @@ What it proposes, section by section:
 | gradle | wrapper distributions and per-version caches no scanned project uses; the build cache | yes |
 | devices | signed app copies whose checkout is gone or listed above, or signed `--days` ago; copies of a phone's DB but the newest of each phone and any from the last hour | yes |
 | packages | npm, yarn, pnpm, pip, Homebrew, CocoaPods caches, emptied by the tool's own command. Docker images and build cache (`docker system df`), never volumes | yes; Docker ⚠ by number only |
-| cache | `~/Library/Caches` entries with nothing touched for `--cache-hours`. Apple's own (except Xcode's `com.apple.dt.*`), browser installs (Playwright, Cypress), Google, JetBrains and pypoetry are left out; a cache in use stays whole | yes |
+| cache | `~/Library/Caches` entries with nothing touched for `--cache-hours`. Apple's own (except Xcode's `com.apple.dt.*`), browser installs (Playwright, Cypress), Google, JetBrains and pypoetry are left out (the IDE ones go through ide); a cache in use stays whole | yes |
+| ide | per-version cache and log folders of IntelliJ-based IDEs (Android Studio, IntelliJ IDEA, PyCharm, WebStorm, GoLand, CLion, Rider) under `~/Library/Caches` and `~/Library/Logs` (`Google`, `JetBrains`; `~/.cache` on Linux) whose version is no longer installed while another version of the same product is. Installs are read from `product-info.json` (`dataDirectoryName`) in `/Applications`, `~/Applications`, JetBrains Toolbox and `/opt`; a product with no install found is not offered. Nothing changed for `--days`, no process holds it, settings and plugins in Application Support are never touched. Not in the nightly run | yes |
 | look | files and folders of 1 GB or more at the top of Downloads and Desktop, files of 1 GB or more at the top of Documents; Xcode archives | ⚠ by number only |
 
 Pool checkouts it keeps are listed under "kept" with their size and reason ("3 modified or untracked files",
