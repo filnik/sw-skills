@@ -889,6 +889,20 @@ def test_config_from_the_folder_upward_and_else_the_one_found_last():
         os.chdir(here)
 
 
+def test_gradle_versions_pinned_in_a_monorepo_subfolder_are_used_and_those_inside_dependencies_or_builds_are_not():
+    def pin(where, v):
+        write(H / "code/mono" / where / "gradle/wrapper/gradle-wrapper.properties",
+              f"distributionUrl=https\\://services.gradle.org/distributions/gradle-{v}-bin.zip\n")
+    pin("apps/mobile", "3.1")
+    pin("node_modules/some-lib/android", "3.2")
+    pin(".build/checkouts/lib", "3.3")
+    for v in ("3.1", "3.2", "3.3"):
+        (dc.GRADLE / "wrapper/dists" / f"gradle-{v}-bin").mkdir(parents=True, exist_ok=True)
+    offered = {Path(i["path"]).name for i in dc.gradle_items([H / "code/mono"], 14)}
+    mine = offered & {"gradle-3.1-bin", "gradle-3.2-bin", "gradle-3.3-bin"}
+    assert mine == {"gradle-3.2-bin", "gradle-3.3-bin"}, mine
+
+
 if __name__ == "__main__":
     try:
         for name, fn in list(globals().items()):

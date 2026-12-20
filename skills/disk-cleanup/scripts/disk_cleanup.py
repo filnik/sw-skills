@@ -1054,12 +1054,24 @@ def xcode_items(derived_days, doomed=(), keep=()):
         yield cmd_item("xcode", "simctl", sims, f"{len(sims)} simulators whose runtime is no longer installed")
 
 
+def wrapper_files(repo, depth=3):
+    """Gradle wrapper files in the checkout's root or up to `depth` folders down: monorepos nest the Android project."""
+    base = str(repo).rstrip(os.sep).count(os.sep)
+    for root, dirs, _ in os.walk(repo):
+        dirs[:] = [d for d in dirs if not (d.startswith(".") or d in BUILD_DIRS or d in WALK_SKIP
+                                           or d.endswith(BUNDLES))]
+        if root.count(os.sep) - base >= depth:
+            dirs[:] = []
+        p = Path(root) / "gradle/wrapper/gradle-wrapper.properties"
+        if p.is_file():
+            yield p
+
+
 def gradle_items(checkouts, days):
     used = set()
     for repo in checkouts:
-        for p in [repo / "gradle/wrapper/gradle-wrapper.properties",
-                  *repo.glob("*/gradle/wrapper/gradle-wrapper.properties")]:
-            m = WRAPPER.search(p.read_text(errors="ignore")) if p.is_file() else None
+        for p in wrapper_files(repo):
+            m = WRAPPER.search(p.read_text(errors="ignore"))
             if m:
                 used.add(m.group(1))
     if not used:  # nothing to compare with: touch nothing
