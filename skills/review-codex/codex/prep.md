@@ -35,5 +35,8 @@ reading at `## Evidence`. Every statement about the code carries its `file:line`
 7. `## Not in the PR text`: behaviour the diff changes and the PR body does not mention, or "none"; "no PR" without
    one.
 
+When your prompt also names a `prompt.md` with side notes to write, do it last, once `prep.md` is written: the one file
+it names is yours to write too, nothing of it goes in the report, and your final message stays the one below.
+
 Final message, under 8 lines: the report path, the size, the triggers that are yes, the three top risks, and what you
 could not read.

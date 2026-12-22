@@ -39,9 +39,10 @@ In the user's language, for the head SHA reviewed, with the playbook's words for
 7. **Phones**, one line each, with the evidence path of each FAIL, or why there was no device stream.
 8. On a colleague's PR, the comment drafts (references/colleague.md).
 9. **Recap**, last in the message. It opens with two links, the ticket's URL in its tracker (or "no ticket") and the
-   PR's `url` (or "no PR yet"), then these headings, a few bullets each, summing up the above with no new evidence.
-   Explain it simply, as to someone who has not read the code: what happens on screen and why, not the code's own
-   terms (not "save point on the overview" but "Done brings you back to the project page").
+   PR's `url` (or "no PR yet"), plus the page's command on a colleague's PR (references/colleague.md), then these
+   headings, a few bullets each, summing up the above with no new evidence. Explain it simply, as to someone who has
+   not read the code: what happens on screen and why, not the code's own terms (not "save point on the overview" but
+   "Done brings you back to the project page").
    - **What had to be done**: the problem the ticket solves and its checks, as the app's user would see them.
    - **How it was solved**: the approach, check by check, and what it changes beyond the ticket.
    - **Compared with the original** (when parity ran): what someone used to the original would miss or find

@@ -104,7 +104,8 @@ Read, cheapest first, and stop when the picture is clear:
 follow it.", then the brief's Target (§3 item 2), the data line of item 3 and the Sources (item 7; of the original only
 where it is and how to read it) and the output dir. One Bash call, as in §4:
 `bash ~/.claude/skills/sub-codex/scripts/sub-codex.sh --full --cd <checkout> --name <name>-prep --file $S/<name>-prep-brief.md`.
-Read the result with `sed '/^## Evidence/,$d' $S/<name>/prep.md`. It knows neither the ticket's intent nor what was
+On a colleague's PR the brief also asks for the page's notes (references/colleague.md). Read the result with
+`sed '/^## Evidence/,$d' $S/<name>/prep.md`. It knows neither the ticket's intent nor what was
 decided: its risks and questions are proposals. If it fails, or the script exits 5 (routed to Claude), start no agent
 in its place, it would spend the quota this run saves: read the hunks of the risky files yourself.
 
@@ -194,8 +195,8 @@ Then write, for the brief and for §5:
 
 In one message, each run one Bash call alone with `run_in_background: true` (plain words after `--file`: see
 `sub-codex`), up to the quota line's Codex parallel limit ("At most N Codex runs in parallel"). The limit counts every
-Codex run of the review: the prep, the parts of every stream, the device run when it runs on Codex, the check, the
-follow-ups and the cleanup. Past it, start the rest as runs end, in this order: intent, code, parity, device
+Codex run of the review: the prep, the page's notes on a colleague's PR (references/colleague.md), the parts of every
+stream, the device run when it runs on Codex, the check, the follow-ups and the cleanup. Past it, start the rest as runs end, in this order: intent, code, parity, device
 (references/device.md), tests, analytics, and `a` first inside a stream. The runs that build keep their own queue
 (Builds, below).
 

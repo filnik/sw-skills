@@ -157,6 +157,9 @@ Options:
 
 - `--cd DIR`: the repo or worktree the task works in (default: the current directory). Must be inside one of the
   config's `folders`, or the script exits 4.
+- `--confined DIR`: `--cd` still decides whether Codex may run, but the run works in DIR and writes only there (not in
+  the temp dirs either), with no network and none of the user's Codex settings (connectors, plugins, command rules). For
+  a prompt that holds text written by others, such as a PR's diff. Not with `--full` or `--search`.
 - `--force-folder`: skip the `folders` check (the folder must still exist). Only on the user's explicit request to
   force Codex outside the allowed folders.
 - `--full`: no Codex sandbox. Needed for Gradle and xcodebuild (they write `~/.gradle`, `~/.konan` and

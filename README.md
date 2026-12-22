@@ -25,6 +25,7 @@ reading the history, checking production crashes, and knowing where you are.
 | `/dev:memguard` | Installs a background guard that kills a command started by Claude Code or Codex when its memory explodes (20 GB and still growing fast, or 30 GB), before the Mac freezes; tells you what it killed. macOS. | a LaunchAgent, on install |
 | `/dev:device-test` | Tests your app on real phones (Android via adb, iPhone via WebDriverAgent): a scenario runs whole in one call, one line per step, one verdict. Claude writes the plan, the `device-tester` agent runs it, and Claude then writes the results into the PR and ticks the phones tested. | a pack under `skills/device-test/packs/` |
 | `/dev:review-codex` | Reviews your current change or a PR (yours or a colleague's) through parallel Codex runs (one or more per stream, with model and effort set by how hard each part is), or, with `plan`, an OpenSpec change before any code is written (against its ticket, the code and the repo's rules, with findings a workflow tool can record): adherence to the ticket and to the scope changes decided in the chat, fit with the app's flow, bugs, leaks, security, performance and missed reuse, test coverage, analytics events (wrong, in excess or missing) when the change touches them, what a port or rewrite lost or does differently from the original app (its code, tests, docs and past PRs) and whether a ticket already tracks it, and the ticket's checks on real phones. On a large change a first Codex run maps it for the brief, and a last one merges the reports and tries to disprove each finding; Claude writes the brief, checks the serious and doubtful findings against the code itself, decides and reports one table, with the ticket or PR text to update when it lags behind. | small fixes on your own work; ticket and PR text, or a pending review on a colleague's PR, on your ok |
+| `/dev:pr-assist` | Builds a local page to read a PR with: only the code that matters, in the order that explains it, with notes beside the lines on what the code does and why (written by Codex) and a red, yellow and green filter for how much to read. After `/dev:review-codex` on a colleague's PR it also shows the comment drafts beside their lines, ready to paste. | the page, in `~/.cache/pr-assist` |
 | `/dev:tested` | Says whether the current PR was tested on the real phones: which check passed on which phone and build, the phones still missing, and whether it needs one phone, two at once or both Android and iOS. Reads the `device-test` ledger and the conversation. | nothing |
 | `/dev:sub-codex` | Hands a well-scoped sub-task to the Codex CLI (`codex exec`) and brings back only its final summary, so the work is paid from the Codex quota. A prompt hook routes medium tasks between Codex and Claude agents by each side's weekly usage. | what the task asks, never git |
 | `/dev:mobile-design` | Designs mobile screens and flows as a claude.ai Design canvas, laid out the same way every time: Codex writes the brief from the request and the app's code, `artifact-maker` draws on the project's design system with shared mobile rules (platform conventions, states, worst-case data, variants), Codex reviews the artboards and, on request, writes the handoff spec for the code. Rules adapted from Impeccable, Emil Kowalski's skills and Fusengine (see its `NOTICE.md`). | a private canvas |
@@ -99,10 +100,10 @@ ln -s "$repo/agents/<name>.md" ~/.claude/agents/<name>.md
 A linked skill keeps its bare name, `/<name>` (and the agent `<name>`). The plugin install namespaces them instead,
 as `/dev:<name>` and `dev:<name>`; with both you get both.
 
-`review-codex`, `tested`, `sub-codex` and `mobile-design` call their scripts, and each other, through `~/.claude/skills/<name>/…`
-paths, so they need the link (or a copy) there. What they need outside the repo (settings lines, a hook, a
-statusline file, a device-test pack) and how to recreate it is in "Setting up sub-codex" and "What review-codex and
-tested need outside the repo" below.
+`review-codex`, `tested`, `sub-codex`, `mobile-design` and `pr-assist` call their scripts, or each other's, through
+`~/.claude/skills/<name>/…` paths, so they need the link (or a copy) there. What they need outside the repo (settings
+lines, a hook, a statusline file, a device-test pack) and how to recreate it is in "Setting up sub-codex" and "What
+review-codex and tested need outside the repo" below.
 
 ## Config
 
@@ -120,7 +121,8 @@ config adds to one kept in a folder above it instead of hiding it. Every key is 
   "disk_cleanup": {"pools": [{"root": "~/work", "checkouts": ["app-[0-9]*"]}], "defaults": {"derived_days": 2}},
   "device_test": {"pack": "myapp"},
   "review_codex": {"knowledge_base": "~/work/product-docs"},
-  "tested": {"phones": ["pixel", "iphone"]}
+  "tested": {"phones": ["pixel", "iphone"]},
+  "pr_assist": {"language": "en", "tests": ["^qa/"], "keep": ["^core/testing-api/"]}
 }
 ```
 
@@ -131,8 +133,8 @@ config adds to one kept in a folder above it instead of hiding it. Every key is 
   my-prs, pick, review-codex, tested) prints only its own section with `python3 shared/project_config.py section
   <skill>`, so a long playbook costs each skill only its part; where the section and the skill both speak, the
   section wins.
-- One block per skill: `clickup` (pick, ticket), `babysit`, `disk_cleanup`, `device_test`, `review_codex`, `tested`.
-  Each skill's SKILL.md lists its keys.
+- One block per skill: `clickup` (pick, ticket), `babysit`, `disk_cleanup`, `device_test`, `review_codex`, `tested`,
+  `pr_assist`. Each skill's SKILL.md lists its keys.
 - `~/.claude/config/project.json` is the config of your home folder, so it applies everywhere: the place for your
   own settings that do not belong to one project, such as `sub_codex` (see "Setting up sub-codex"), which is read
   from there only.
@@ -379,7 +381,7 @@ both. Set your own.
 ### Tests
 
 ```bash
-python3 skills/sub-codex/scripts/test-route.py && python3 skills/sub-codex/scripts/test-astra.py && bash skills/sub-codex/scripts/test-folders.sh && python3 skills/sub-codex/scripts/test-fast-watch.py
+python3 skills/sub-codex/scripts/test-route.py && python3 skills/sub-codex/scripts/test-astra.py && bash skills/sub-codex/scripts/test-folders.sh && bash skills/sub-codex/scripts/test-confined.sh && python3 skills/sub-codex/scripts/test-fast-watch.py
 ```
 
 ## What review-codex and tested need outside the repo
@@ -387,11 +389,11 @@ python3 skills/sub-codex/scripts/test-route.py && python3 skills/sub-codex/scrip
 Both skills are instructions plus, for `tested`, one script. What they call lives outside their folders:
 
 1. **The skill links.** The SKILL.md files call `~/.claude/skills/<name>/…` (the Codex instructions, `sub-codex.sh`,
-   `devtest.py`, `tested.py`), and Codex reads `~/.claude/skills/review-codex/codex/*.md` by that path. With the plugin
-   installed, link them too; from a clone, the links are the install:
+   `devtest.py`, `tested.py`, `pr_assist.py`), and Codex reads `~/.claude/skills/review-codex/codex/*.md` by that
+   path. With the plugin installed, link them too; from a clone, the links are the install:
 
        repo=~/path/to/sw-skills
-       for s in review-codex tested sub-codex device-test mobile-design; do ln -s "$repo/skills/$s" ~/.claude/skills/$s; done
+       for s in review-codex tested sub-codex device-test mobile-design pr-assist; do ln -s "$repo/skills/$s" ~/.claude/skills/$s; done
        ln -s "$repo/agents/device-tester.md" ~/.claude/agents/device-tester.md
 
    `review-codex` reads ClickUp tickets through `pick`'s script as `<skill dir>/../pick/scripts/clickup.py`, and clears
@@ -426,7 +428,9 @@ Both skills are instructions plus, for `tested`, one script. What they call live
          "Bash(python3 ~/.claude/skills/device-test/scripts/devtest.py:*)",
          "Bash(python3 /Users/<you>/.claude/skills/device-test/scripts/devtest.py:*)"]}
 
-   `tested.py` needs neither: it only reads git and the ledger, inside the sandbox.
+   `tested.py` needs neither: it only reads git and the ledger, inside the sandbox. `pr_assist.py` calls `gh`,
+   starts Codex, writes in `~/.cache/pr-assist` and opens the page in the browser: Claude runs it with the sandbox off,
+   or list it in the same two places.
 
 5. **Codex.** `review-codex` starts its analysis streams with
    `bash ~/.claude/skills/sub-codex/scripts/sub-codex.sh --full …` (`--full`: `gh` needs the keychain and the
@@ -495,7 +499,7 @@ a disk-cleanup section for screen recordings older than 30 days in ~/Movies".
   schedule one, takes idle build output and, once a day, the few old items its page lists. `memguard` installs its
   LaunchAgent only when asked; from then on it kills by itself, by design, but only agent-launched processes past
   its thresholds, and logs each kill. `pick` writes nothing
-  until you approve its plan. `babysit` stops after its report and changes nothing until you answer. `ci-why`, `research`, `recap`, `my-prs`, `history`, `standup` and `crashes` are read-only.
+  until you approve its plan. `babysit` stops after its report and changes nothing until you answer. `ci-why`, `research`, `recap`, `my-prs`, `history`, `standup`, `crashes` and `pr-assist` are read-only.
 - **Never force.** No `--force`, no `--no-verify`, no rebase of a shared branch.
 - **Plain words.** Reports explain what happens to the user or the data, not just which line changes.
 
@@ -515,6 +519,8 @@ skills/disk-cleanup/scripts/disk_cleanup.py  scan, numbered plan, re-checked del
 skills/memguard/scripts/memguard.py        the memory guard (Python, stdlib only); install.sh runs it as a LaunchAgent
 skills/review-codex/codex/*.md             the instructions of review-codex's Codex runs: prep, streams, check
 skills/review-codex/scripts/plan_review.py  the plan review's run, its checks and its report (Python, stdlib only)
+skills/pr-assist/scripts/pr_assist.py      the PR's page: what is worth reading, the notes' prompt, the page (Python, stdlib only)
+skills/pr-assist/assets/page.html          the page's template: one file, no network
 skills/tested/scripts/tested.py            what of a PR the device-test ledger shows as tested (Python, stdlib only)
 skills/sub-codex/scripts/sub-codex.sh      runs codex exec, or hands the task to a Claude agent (bash)
 skills/sub-codex/scripts/quota-route.py    the Codex or Claude route and the tier, from both weekly quotas (Python, stdlib only)
@@ -532,7 +538,7 @@ tests/                                     one test file per script
 ```bash
 claude plugin validate .
 for t in tests/test_*.py; do python3 "$t" || echo "FAILED $t"; done; bash tests/test_merge.sh
-python3 skills/sub-codex/scripts/test-route.py && python3 skills/sub-codex/scripts/test-astra.py && bash skills/sub-codex/scripts/test-folders.sh && python3 skills/sub-codex/scripts/test-fast-watch.py
+python3 skills/sub-codex/scripts/test-route.py && python3 skills/sub-codex/scripts/test-astra.py && bash skills/sub-codex/scripts/test-folders.sh && bash skills/sub-codex/scripts/test-confined.sh && python3 skills/sub-codex/scripts/test-fast-watch.py
 claude plugin marketplace add ./      # try it locally without going through GitHub
 ```
 

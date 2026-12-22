@@ -1,0 +1,778 @@
+<!DOCTYPE html>
+<html lang="{{language}}">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="{{policy}}">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>{{title}}</title>
+<style>
+:root { --ink: #1f2328; --soft: #59636e; --line: #d1d9e0; --faint: #e2e7ec; --ground: #f6f8fa; --blue: #0969da; --bar: 70px;
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace; color-scheme: light; }
+[hidden] { display: none !important; }
+html { overflow-anchor: none; }
+body { margin: 0; background: #fff; color: var(--ink); overflow-wrap: break-word;
+  font: 14px/20px -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; }
+a { color: var(--blue); text-decoration: none; }
+a:hover { color: #0550ae; text-decoration: underline; }
+button, input, summary { font: inherit; }
+button { cursor: pointer; color: inherit; }
+h1, h2, h3, p { margin: 0; }
+p, h3 { text-wrap: pretty; }
+input[type=checkbox] { margin: 0; width: 14px; height: 14px; accent-color: var(--soft); cursor: pointer; }
+:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
+.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dot { flex: none; width: 10px; height: 10px; border-radius: 50%; }
+.d1 { background: #cf222e; }
+.d2 { background: #d4a017; }
+.d3 { background: #1a7f37; }
+
+/* title */
+.top { padding: 14px 20px 12px; display: flex; flex-direction: column; gap: 6px; }
+.top > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font-size: 13px; }
+h1 { font-size: 19px; line-height: 26px; font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+h1 span { font-weight: 400; color: var(--soft); }
+.by { color: var(--soft); }
+.top > p { max-width: 1080px; }
+.notice { font-size: 13px; color: var(--soft); }
+.tag { display: inline-block; border: 0; border-radius: 4px; padding: 1px 8px; background: var(--ink); color: #fff;
+  font-size: 12px; line-height: 18px; font-weight: 600; }
+button.tag:hover { background: #3d444d; }
+
+/* filter */
+.bar { position: sticky; top: 0; z-index: 5; background: #fff; border: solid var(--line); border-width: 1px 0; padding: 8px 20px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.bar > b { font-weight: 600; }
+.levels { display: flex; flex-wrap: wrap; gap: 4px; background: #eff2f5; border-radius: 8px; padding: 4px; }
+.lv { text-align: left; border: 0; border-radius: 6px; padding: 5px 14px 6px 12px; min-width: 206px; min-height: 44px; background: none; }
+.lv:hover { background: #fff; }
+.lv[aria-pressed=true] { background: #fff; box-shadow: inset 0 0 0 2px var(--blue); }
+.lv > span { display: flex; align-items: center; gap: 7px; font-weight: 600; line-height: 18px; }
+.lv > span > span { display: flex; gap: 3px; }
+.lv small { display: block; font-size: 12px; line-height: 16px; color: var(--soft); }
+.help { flex: 1 1 200px; max-width: 290px; font-size: 12px; line-height: 16px; color: var(--soft); }
+.keys { margin-left: auto; display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--soft); white-space: nowrap; }
+.keys span { margin-right: 8px; }
+.keys span:last-child { margin-right: 0; }
+kbd { font: 11px/16px var(--mono); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px;
+  background: #fff; color: var(--ink); }
+
+/* file list */
+.page { display: flex; align-items: flex-start; }
+nav { flex: 0 0 268px; box-sizing: border-box; position: sticky; top: var(--bar); max-height: calc(100vh - var(--bar));
+  overflow-y: auto; padding: 12px 0 16px 12px; }
+.progress { padding: 0 4px 8px 8px; display: flex; flex-direction: column; gap: 6px; font-weight: 600; }
+.progress > span + span { height: 4px; border-radius: 2px; background: var(--faint); }
+.progress i { display: block; height: 4px; border-radius: 2px; background: var(--soft); }
+.side { display: flex; align-items: flex-start; border-radius: 6px; padding: 0 8px; }
+.side:hover { background: #eff2f5; }
+.side[data-cur] { background: #ddf4ff; box-shadow: inset 3px 0 0 var(--blue); }
+.side label { display: flex; padding: 9px 8px 9px 2px; cursor: pointer; }
+.side button { flex: 1; min-width: 0; text-align: left; background: none; border: 0; padding: 6px 0 7px; }
+.side .name { display: block; overflow-wrap: anywhere; font-size: 13px; line-height: 18px; }
+.side .about { display: flex; align-items: baseline; gap: 5px; font-size: 12px; line-height: 16px; color: var(--soft); }
+.side .about .dot { width: 9px; height: 9px; }
+.side .about span:nth-child(2) { flex: 1; min-width: 0; }
+.side .num { font-size: 11px; }
+.side .tag { margin-top: 3px; font-size: 11px; line-height: 16px; padding: 0 6px; }
+.side.l1 .name { font-weight: 700; }
+.side.l2 .name { font-weight: 500; }
+.side.l3 .name { color: var(--soft); }
+
+/* one file */
+main { flex: 1; min-width: 0; padding: 12px 16px 24px 12px; display: flex; flex-direction: column; gap: 14px; }
+section { --edge: var(--line); border: 1px solid var(--edge); border-radius: 6px; background: #fff; }
+section.l1 { --edge: #afb8c1; }
+section.l3 { --edge: var(--faint); }
+.head { position: sticky; top: var(--bar); z-index: 3; border-radius: 5px; padding: 5px 12px 6px; background: var(--ground); }
+.l1 > .head { background: #e6eaef; padding: 8px 12px 9px; }
+.l3 > .head { background: #fff; padding: 3px 12px 4px; }
+.open > .head { border-radius: 5px 5px 0 0; box-shadow: 0 1px 0 var(--edge); }
+.head > div { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; }
+.fold { border: 0; background: none; padding: 4px; margin-left: -4px; display: flex; color: var(--soft); }
+.fold svg { transform: rotate(-90deg); }
+.open .fold svg { transform: none; }
+.level { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; }
+.level .dot { width: 11px; height: 11px; }
+h2 { font-size: 14px; line-height: 24px; font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+.l1 h2 { font-size: 18px; font-weight: 700; }
+.l3 h2 { font-size: 13px; font-weight: 500; color: var(--soft); }
+.role { font-size: 12px; line-height: 18px; border: 1px solid var(--edge); border-radius: 4px; padding: 0 7px; background: #fff; }
+.l1 .role { font-weight: 600; }
+.state { font-size: 12px; color: var(--soft); }
+.tools { margin-left: auto; display: flex; align-items: center; gap: 14px; font-size: 12px; white-space: nowrap; }
+.tools .num { color: var(--soft); }
+.tools label { display: flex; align-items: center; gap: 6px; cursor: pointer; font-weight: 600; border: 1px solid var(--line);
+  border-radius: 6px; background: #fff; padding: 3px 10px 3px 8px; }
+.head > .says { align-items: baseline; justify-content: space-between; gap: 0 16px; padding-left: 28px; font-size: 13px; }
+.l1 > .head > .says { font-size: 14px; }
+.says small { font-size: 11px; line-height: 16px; color: var(--soft); overflow-wrap: anywhere; }
+
+/* code */
+.body { display: grid; grid-template-columns: minmax(0, 1fr) 28px 324px; margin-top: 1px; }
+.code { position: relative; min-width: 0; border-right: 1px solid var(--faint); padding-bottom: 2px; }
+.r { display: grid; grid-template-columns: 44px 44px 20px minmax(0, 1fr); font: 12px/20px var(--mono); }
+.wide .r { grid-template-columns: 52px 52px 20px minmax(0, 1fr); }
+.n { text-align: right; padding-right: 8px; color: var(--soft); user-select: none; -webkit-user-select: none; }
+.s { text-align: center; user-select: none; -webkit-user-select: none; }
+.t { white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; padding-right: 12px; min-height: 20px; }
+.add { background: #eefbf1; }
+.add .n { background: #d5f5dc; }
+.del { background: #fff3f2; }
+.del .n { background: #ffe0dd; }
+.hunk { background: #f0f7ff; color: var(--soft); }
+.gap { background: var(--ground); color: var(--soft); }
+.r[data-hot] { background-image: linear-gradient(rgba(9, 105, 218, .12), rgba(9, 105, 218, .12)); }
+.k { color: #6639ba; }
+.q { color: #0a3069; }
+.c { color: var(--soft); }
+.o { color: #0550ae; }
+.f { font-weight: 600; }
+
+/* notes and comments */
+.wire { position: relative; background: var(--ground); }
+.wire svg { position: absolute; top: 0; left: 0; width: 28px; height: 100%; overflow: visible; }
+.wire path { fill: none; stroke: #818b98; stroke-width: 1.5; }
+.wire path[data-hot] { stroke: var(--blue); stroke-width: 2.5; }
+.notes { position: relative; background: var(--ground); border-radius: 0 0 5px 0; }
+.none { padding: 8px 12px 8px 0; font-size: 12px; line-height: 18px; color: var(--soft); }
+.card { box-sizing: border-box; background: #fff; border: 1px solid var(--line); border-radius: 6px; padding: 9px 12px 10px;
+  font-size: 13px; line-height: 18px; }
+.notes .card { position: absolute; left: 0; right: 12px; }
+.card[data-hot] { border-color: var(--blue); box-shadow: 0 0 0 1px var(--blue); }
+.card .first { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.card h3 { font-size: 13px; line-height: 18px; font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+.card .num { font-size: 11px; color: var(--soft); }
+.card a.num { color: var(--blue); }
+.card p { margin-top: 3px; overflow-wrap: anywhere; white-space: pre-line; }
+.card strong { font-weight: 600; color: var(--ink); }
+.card .why { margin-top: 6px; color: var(--soft); }
+.card .look { margin: 8px -4px -2px; padding: 6px 8px; border-radius: 4px; background: #ddf4ff; color: #0a3069; }
+.look strong { display: flex; align-items: center; gap: 5px; font-weight: 700; color: inherit; }
+.comment { border-color: var(--ink); padding-top: 0; }
+.comment .stripe { margin: 0 -12px 8px; padding: 5px 12px; background: var(--ink); color: #fff; border-radius: 4px 4px 0 0;
+  display: flex; justify-content: space-between; gap: 8px; font-size: 12px; font-weight: 600; }
+.comment .say { margin-top: 8px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 4px; background: var(--ground);
+  white-space: pre-wrap; }
+.copy { margin-top: 9px; font-weight: 600; background: var(--ground); border: 1px solid #818b98; border-radius: 6px; padding: 5px 12px; }
+.copy:hover { background: #eff2f5; }
+.top > .general { flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: 10px; max-width: 760px; margin: 4px 0; }
+.general .where { display: block; font: 12px/18px var(--mono); overflow-wrap: anywhere; }
+.bare .body { grid-template-columns: minmax(0, 1fr); }
+.bare .wire, .bare .notes { display: none; }
+.bare .code { border-right: 0; }
+
+/* end of the page */
+footer { border-top: 1px solid var(--line); padding-top: 10px; display: flex; flex-wrap: wrap; justify-content: space-between;
+  align-items: flex-start; gap: 6px 24px; font-size: 13px; }
+footer details { flex: 1 1 480px; min-width: 0; }
+footer summary { cursor: pointer; padding: 3px 0; }
+footer strong { font-weight: 600; }
+.out { display: flex; flex-direction: column; gap: 10px; padding: 8px 0 0 16px; color: var(--soft); }
+.out strong { color: var(--ink); }
+.out div div { font: 12px/18px var(--mono); overflow-wrap: anywhere; }
+.more { display: flex; align-items: center; gap: 10px; padding: 3px 0; }
+.more button { border: 0; background: none; padding: 0; color: var(--blue); }
+
+@media (max-width: 1080px) {
+  .body { grid-template-columns: minmax(0, 1fr); }
+  .wire, .keys { display: none; }
+  .code { border-right: 0; }
+  .notes { border-radius: 0 0 5px 5px; border-top: 1px solid var(--faint); padding: 8px 12px; display: flex; flex-direction: column; gap: 8px; }
+  .notes .card { position: static; }
+  .none { padding: 0; }
+}
+@media (max-width: 820px) {
+  nav { display: none; }
+  main { padding-left: 16px; }
+  .lv { min-width: 0; }
+}
+</style>
+</head>
+<body>
+<script type="application/json" id="data">{{data}}</script>
+<script>
+'use strict';
+// Everything in the data was written by others: it reaches the page only as text nodes, and links only as https.
+const PR = JSON.parse(document.getElementById('data').textContent);
+const TEXT = {
+  it: {
+    by: (who, head) => `${who ? `di ${who}, ` : ''}commit ${head}`, open: 'Apri su GitHub',
+    review: (n) => n ? `Review finita: ${n === 1 ? '1 commento' : `${n} commenti`}` : 'Review finita: nessun commento',
+    reviewHelp: 'Vai al prossimo commento', comments: (n) => n === 1 ? '1 commento' : `${n} commenti`,
+    guessed: 'Ordine e livelli sono ricavati dal nome e dalla dimensione dei file.',
+    tests: 'Questa PR non cambia codice dell’app: qui sotto ci sono i test.',
+    nothing: 'Niente da leggere: la PR cambia solo i file elencati qui sotto.',
+    howMuch: 'Quanto leggere', levels: ['Critici', '+ Medi', 'Tutto'], level: ['Critico', 'Medio', 'Secondario'],
+    help: ['Solo la logica che decide il comportamento.', 'Critici più i file che meritano uno sguardo.',
+      'Schermate comprese. Mai test e supporto ai test, documentazione e immagini.'],
+    helpTests: 'Test compresi. Mai documentazione, immagini e file generati.',
+    left: (f, l) => f ? `${f} file, ${l === 1 ? '1 riga' : `${l} righe`} da leggere` : 'Letto tutto', empty: 'Nessun file',
+    keys: ['livello', 'nota', 'visto'], list: 'File da leggere', seen: (n, of) => `Visti ${n} di ${of}`, mark: 'Visto',
+    markOne: (f) => `Segna come visto ${f}`, fold: (f, open) => `${open ? 'Chiudi' : 'Apri'} ${f}`,
+    fresh: 'file nuovo', renamed: (old) => `prima: ${old}`,
+    lines: (a, b) => a === b ? `riga ${a}` : `righe ${a}–${b}`,
+    cut: (a, b, why, old) => `${a === b ? `riga ${a}` : `righe ${a}–${b}`}${old ? ' di prima' : ''} non ${
+      a === b ? 'mostrata' : 'mostrate'}: ${why}`,
+    cuts: { imports: 'import', previews: 'anteprime', comments: 'commenti', blank: 'righe vuote' },
+    noNotes: (line) => line ? 'Nessuna nota: basta la frase in alto.' : 'Nessuna nota.',
+    maybe: /^Probabile:\s*/i, why: 'Perché:', whyMaybe: 'Perché, probabilmente:', look: 'Da guardare',
+    comment: 'Commento che farei', severity: (s) => `Gravità: ${s}`,
+    severities: { blocker: 'bloccante', critical: 'critica', high: 'alta', bug: 'bug', medium: 'media', risk: 'rischio',
+      low: 'bassa', nit: 'dettaglio' },
+    copy: 'Copia commento', copied: 'Commento copiato', notCopied: 'Copia non permessa qui',
+    general: 'Frase generale della review', whole: 'tutto il file', part: 'solo il punto commentato',
+    inGeneral: 'Questo punto sta nel testo generale della review, non in un commento sulla riga.',
+    lost: 'Il codice di questo commento non si è potuto leggere.', back: 'In più, il codice commentato dalla review.',
+    out: (n, kinds) => `Fuori dalla lettura: ${n} file (${kinds})`, outNone: 'Fuori dalla lettura: nessun file',
+    inside: 'Nei file mostrati mancano import, anteprime e modifiche di soli commenti: al loro posto una riga dice quali.',
+    kinds: {
+      images: ['Immagini', 'immagine', 'immagini'], binaries: ['File binari', 'binario', 'binari'],
+      docs: ['Documentazione', 'documento', 'documenti'], lock: ['File di lock', 'file di lock', 'file di lock'],
+      tests: ['Test e supporto ai test', 'test e supporto ai test', 'test e supporto ai test'],
+      strings: ['Testi e traduzioni', 'file di testi', 'file di testi'], generated: ['File generati', 'generato', 'generati'],
+      deleted: ['File cancellati', 'cancellato', 'cancellati'], renamed: ['Solo rinominati', 'rinominato', 'rinominati'],
+      empty: ['Senza righe cambiate', 'senza righe cambiate', 'senza righe cambiate'],
+      trivial: ['Solo import, commenti o anteprime', 'con soli import o commenti', 'con soli import o commenti'],
+      project: ['Esclusi dalla configurazione del progetto', 'escluso dal progetto', 'esclusi dal progetto'],
+    },
+    hides: (m, s) => `Il filtro nasconde ${[m && `${m} ${m === 1 ? 'medio' : 'medi'}`, s && `${s} ${
+      s === 1 ? 'secondario' : 'secondari'}`].filter(Boolean).join(' e ')}.`,
+    addMedium: 'Aggiungi i medi', showAll: 'Mostra tutto',
+  },
+  en: {
+    by: (who, head) => `${who ? `by ${who}, ` : ''}commit ${head}`, open: 'Open on GitHub',
+    review: (n) => n ? `Review done: ${n === 1 ? '1 comment' : `${n} comments`}` : 'Review done: no comments',
+    reviewHelp: 'Go to the next comment', comments: (n) => n === 1 ? '1 comment' : `${n} comments`,
+    guessed: 'Order and levels are guessed from the name and size of the files.',
+    tests: 'This PR changes no product code: what you see here are its tests.',
+    nothing: 'Nothing to read: the PR only changes the files listed below.',
+    howMuch: 'How much to read', levels: ['Critical', '+ Medium', 'Everything'], level: ['Critical', 'Medium', 'Minor'],
+    help: ['Only the logic that decides the behaviour.', 'Critical, plus the files worth a glance.',
+      'Screens included. Never tests and their support, docs and images.'],
+    helpTests: 'Tests included. Never docs, images and generated files.',
+    left: (f, l) => f ? `${f === 1 ? '1 file' : `${f} files`}, ${l === 1 ? '1 line' : `${l} lines`} to read` : 'All read',
+    empty: 'No files',
+    keys: ['level', 'note', 'seen'], list: 'Files to read', seen: (n, of) => `Seen ${n} of ${of}`, mark: 'Seen',
+    markOne: (f) => `Mark ${f} as seen`, fold: (f, open) => `${open ? 'Close' : 'Open'} ${f}`,
+    fresh: 'new file', renamed: (old) => `was: ${old}`,
+    lines: (a, b) => a === b ? `line ${a}` : `lines ${a}–${b}`,
+    cut: (a, b, why, old) => `${old ? 'old ' : ''}${a === b ? `line ${a}` : `lines ${a}–${b}`} not shown: ${why}`,
+    cuts: { imports: 'imports', previews: 'previews', comments: 'comments', blank: 'blank lines' },
+    noNotes: (line) => line ? 'No notes: the sentence above is enough.' : 'No notes.',
+    maybe: /^Probably:\s*/i, why: 'Why:', whyMaybe: 'Why, probably:', look: 'Worth checking',
+    comment: 'Comment I would make', severity: (s) => `Severity: ${s}`, severities: {},
+    copy: 'Copy comment', copied: 'Comment copied', notCopied: 'Copying is not allowed here',
+    general: 'General sentence of the review', whole: 'whole file', part: 'only the part commented on',
+    inGeneral: 'This point is in the general text of the review, not in a comment on the line.',
+    lost: 'The code of this comment could not be read.', back: 'Plus the code that the review comments on.',
+    out: (n, kinds) => `Left out: ${n === 1 ? '1 file' : `${n} files`} (${kinds})`, outNone: 'Left out: no files',
+    inside: 'In the files shown, imports, previews and comment-only changes are missing: a row in their place says which.',
+    kinds: {
+      images: ['Images', 'image', 'images'], binaries: ['Binary files', 'binary', 'binaries'], docs: ['Docs', 'doc', 'docs'],
+      lock: ['Lock files', 'lock file', 'lock files'], tests: ['Tests and their support', 'test', 'tests and test support'],
+      strings: ['Texts and translations', 'text file', 'text files'], generated: ['Generated files', 'generated', 'generated'],
+      deleted: ['Deleted files', 'deleted', 'deleted'], renamed: ['Only renamed', 'renamed', 'renamed'],
+      empty: ['No changed lines', 'without changed lines', 'without changed lines'],
+      trivial: ['Only imports, comments or previews', 'with only imports or comments', 'with only imports or comments'],
+      project: ['Left out by the project’s config', 'left out by the project', 'left out by the project'],
+    },
+    hides: (m, s) => `The filter hides ${[m && `${m} medium`, s && `${s} minor`].filter(Boolean).join(' and ')}.`,
+    addMedium: 'Add the medium ones', showAll: 'Show everything',
+  },
+};
+const T = TEXT[PR.language] || TEXT.en;
+
+const el = (tag, cls, ...kids) => {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  e.append(...kids.filter((k) => k != null && k !== ''));
+  return e;
+};
+const link = (url, text, cls) => {
+  if (!/^https:\/\//.test(url || '')) return el('span', cls, text);
+  const a = el('a', cls, text);
+  a.href = url; a.target = '_blank'; a.rel = 'noopener noreferrer';
+  return a;
+};
+const press = (cls, act, ...kids) => {
+  const b = el('button', cls, ...kids);
+  b.type = 'button';
+  b.addEventListener('click', act);
+  return b;
+};
+const check = (label, act) => {
+  const c = el('input');
+  c.type = 'checkbox';
+  if (label) c.setAttribute('aria-label', label);
+  c.addEventListener('change', act);
+  return c;
+};
+const svg = (tag, attrs, ...kids) => {
+  const e = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  e.append(...kids);
+  return e;
+};
+const dot = (level) => { const d = el('span', `dot d${level}`); d.setAttribute('aria-hidden', 'true'); return d; };
+// The name of a file, which may break before a capital or the extension.
+const nameParts = (name) => name.split(/(?=[A-Z.][a-z])/).flatMap((s, i) => i ? [el('wbr'), s] : [s]);
+const size = (f) => el('span', 'num', `+${f.add} −${f.del}`);
+
+// ---- colours of the code
+
+const set = (text) => new Set(text.split(' '));
+const C_LIKE = set('kt kts java scala swift ts tsx js jsx mjs cjs go c cc cpp h hpp m mm cs rs dart groovy gradle php proto css scss');
+const HASHED = set('py sh bash zsh rb yml yaml toml properties pl cmake pro cfg ini');
+const MARKUP = set('xml html plist vue svelte');
+const KOTLIN = ['fun', set('package import class interface object data sealed enum fun val var return if else when for while do in '
+  + 'is as by null true false this super private internal protected public override suspend abstract open companion const inline '
+  + 'break continue try catch finally throw it typealias lateinit operator vararg expect actual init constructor')];
+const JS = ['function', set('import export from default class extends implements interface type enum function const let var return if '
+  + 'else for while do in of instanceof typeof new null undefined true false this super private protected public readonly static '
+  + 'abstract async await break continue try catch finally throw switch case delete void yield as keyof satisfies declare')];
+const WORDS = {
+  kt: KOTLIN, kts: KOTLIN, ts: JS, tsx: JS, js: JS, jsx: JS, mjs: JS, cjs: JS,
+  swift: ['func', set('import class struct enum protocol extension func var let return if else guard switch case default for while '
+    + 'repeat in is as nil true false self Self super init deinit private fileprivate internal public open static final override '
+    + 'mutating lazy weak unowned where throw throws rethrows try catch do async await some any actor associatedtype typealias '
+    + 'break continue defer inout nonisolated subscript')],
+  py: ['def', set('def class return if elif else for while in is not and or import from as with try except finally raise None True '
+    + 'False lambda yield pass break continue global nonlocal assert del self async await')],
+};
+const NAMED = /^(\s+(?:<[^>]*>\s*)?(?:[A-Za-z][\w<>?]*\.)*)([A-Za-z_$][\w$]*|`[^`]+`)(?=\s*[(<])/;
+
+function language(path) {
+  const ext = path.split('/').pop().split('.').pop().toLowerCase();
+  const c = C_LIKE.has(ext), hash = HASHED.has(ext);
+  const wide = WORDS[ext] === JS ? '`' : ext === 'py' ? '"""|\'\'\'' : c ? '"""' : '(?!)';
+  const block = c ? '\\/\\*' : MARKUP.has(ext) ? '<!--' : '(?!)';
+  const line = c ? '\\/\\/.*' : hash ? '#.*' : ext === 'sql' ? '--.*' : '(?!)';
+  const [fun, words] = WORDS[ext] || ['', new Set()];
+  return { c, hash, fun, words, rx: new RegExp(`(${line})|(${block}|${wide})|("(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*')`
+    + '|([@#][A-Za-z]\\w*)|([A-Za-z_$][\\w$]*)|(\\d[\\w.]*)', 'g') };
+}
+
+// One line as coloured pieces. `open` is the end mark of a comment or text that began on a line above; returns the new one.
+function colour(text, lang, open, out) {
+  const put = (cls, s) => { if (s) out.push(cls ? el('span', cls, s) : s); };
+  const long = (mark) => mark === '*/' || mark === '-->' ? 'c' : 'q';
+  if (text.length > 2000) { put('', text); return open; }
+  let at = 0;
+  if (open) {
+    const end = text.indexOf(open);
+    if (end < 0) { put(long(open), text); return open; }
+    at = end + open.length;
+    put(long(open), text.slice(0, at));
+  } else if (lang.c && /^\s*\*(\s|\/|$)/.test(text)) {
+    at = text.includes('*/') ? text.indexOf('*/') + 2 : text.length;
+    put('c', text.slice(0, at));
+  }
+  let from = at;
+  const token = (cls, start, end) => { put('', text.slice(from, start)); put(cls, text.slice(start, end)); from = at = end; };
+  while (at < text.length) {
+    lang.rx.lastIndex = at;
+    const m = lang.rx.exec(text);
+    if (!m) break;
+    const start = m.index, end = start + m[0].length;
+    at = end;
+    if (m[1]) {
+      if (lang.hash && start && !/\s/.test(text[start - 1])) at = start + 1;
+      else token('c', start, text.length);
+    } else if (m[2]) {
+      const mark = m[2] === '/*' ? '*/' : m[2] === '<!--' ? '-->' : m[2], close = text.indexOf(mark, end);
+      token(long(mark), start, close < 0 ? text.length : close + mark.length);
+      if (close < 0) return mark;
+    } else if (m[3]) token('q', start, end);
+    else if (m[4] || m[6]) token('o', start, end);
+    else if (lang.words.has(m[5]) && text[start - 1] !== '.') {
+      token('k', start, end);
+      const name = m[5] === lang.fun && NAMED.exec(text.slice(end));
+      if (name) token('f', end + name[1].length, end + name[0].length);
+    }
+  }
+  put('', text.slice(from));
+  return '';
+}
+
+// ---- the page's data
+
+const FILES = PR.files.map((f) => ({ ...f, size: f.add + f.del, folded: false, seen: false,
+  cards: f.cards.map((c, i) => ({ ...c, id: `${f.id}-${i}`, rows: [] })) }));
+for (const f of FILES) for (const c of f.cards) c.file = f;
+const GENERAL = PR.general.map((c, i) => ({ ...c, id: `T-${i}`, kind: 'comment', rows: [], file: null }));
+const isComment = (c) => c.kind === 'comment';
+const COMMENTS = [...GENERAL, ...FILES.flatMap((f) => f.cards.filter(isComment))];
+const cardOf = new Map(FILES.flatMap((f) => f.cards).map((c) => [c.id, c]));
+
+const KEY = `pr-assist:${PR.repo}#${PR.number}`;
+let level = [1, 2, 3].find((n) => FILES.some((f) => f.level === n)) || 1;
+let active = null, current = null, lastComment = null, lock = 0, hot = [];
+
+function restore() {
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(KEY)) || {}; } catch { /* no storage here: nothing to restore */ }
+  const seen = saved.seen && typeof saved.seen === 'object' ? saved.seen : {};
+  for (const f of FILES) {
+    f.seen = seen[f.path] === f.key;
+    f.folded = f.seen && !f.cards.some(isComment);
+  }
+  if ([1, 2, 3].includes(saved.level) && FILES.some((f) => f.level <= saved.level)) level = saved.level;
+}
+function save() {
+  const seen = Object.fromEntries(FILES.filter((f) => f.seen).map((f) => [f.path, f.key]));
+  try { localStorage.setItem(KEY, JSON.stringify({ level, seen })); } catch { /* no storage here: the page works the same */ }
+}
+const shown = () => FILES.filter((f) => f.level <= level);
+
+// ---- building
+
+function cardView(c) {
+  const comment = isComment(c), art = el('article', comment ? 'card comment' : 'card');
+  art.dataset.note = c.id;
+  if (comment) {
+    const grade = new Map(Object.entries(T.severities)).get(c.severity.toLowerCase()) || c.severity;
+    art.append(el('div', 'stripe', el('span', '', c.path ? T.comment : T.general), grade ? el('span', '', T.severity(grade)) : null));
+  }
+  if (c.file) {
+    const span = c.whole ? T.whole : T.lines(c.from, c.to);
+    art.append(el('div', 'first', el('h3', '', c.title), comment ? link(c.link, span, 'num') : el('span', 'num', span)));
+  } else {
+    art.append(el('div', 'first', el('h3', '', c.title)));
+    if (c.path) art.append(link(c.link, c.path + (c.from ? `, ${T.lines(c.from, c.to)}` : ''), 'where'), el('p', 'why', T.lost));
+  }
+  if (c.what) art.append(el('p', '', c.what));
+  if (comment && c.general && c.path) art.append(el('p', 'why', T.inGeneral));
+  if (c.why) {
+    const why = c.why.replace(T.maybe, '');
+    art.append(el('p', 'why', el('strong', '', why === c.why ? T.why : T.whyMaybe), ` ${why.charAt(0).toUpperCase()}${why.slice(1)}`));
+  }
+  if (c.look) {
+    const eye = svg('svg', { 'aria-hidden': 'true', width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor',
+      'stroke-width': 1.6 }, svg('path', { d: 'M1 8s2.6-4.5 7-4.5S15 8 15 8s-2.6 4.5-7 4.5S1 8 1 8z' }), svg('circle', { cx: 8, cy: 8, r: 2 }));
+    art.append(el('p', 'look', el('strong', '', eye, T.look), c.look));
+  }
+  if (comment) {
+    const button = press('copy', () => copy(c.comment, button), T.copy);
+    button.setAttribute('aria-live', 'polite');
+    art.append(el('div', 'say', c.comment), button);
+  }
+  c.el = art;
+  return art;
+}
+
+function rowView(cls, a, b, sign, text) {
+  return el('div', `r ${cls}`, el('span', 'n', a == null ? '' : String(a)), el('span', 'n', b == null ? '' : String(b)),
+    el('span', 's', sign), el('span', 't', text));
+}
+
+function hunkRows(f, h, first, lang) {
+  const out = [], real = h.rows.filter((r) => r[0] !== '~');
+  if (real.length && (h.ctx || !first)) {
+    const range = (i) => { const at = real.map((r) => r[i]).filter((n) => n != null);
+      return at.length ? `${at[0]},${at[at.length - 1] - at[0] + 1}` : '0,0'; };
+    out.push(rowView('hunk', null, null, '', `@@ -${range(1)} +${range(2)} @@ ${h.ctx}`));
+  }
+  const nexts = []; let next = null;
+  for (let i = h.rows.length - 1; i >= 0; i--) { if (h.rows[i][0] !== '~' && h.rows[i][2] != null) next = h.rows[i][2]; nexts[i] = next; }
+  let prev = null, openNew = '', openOld = '';
+  h.rows.forEach((r, i) => {
+    const [sign, a, b, text] = r;
+    if (sign === '~') {
+      const old = r[4] === 'old', why = text.split('+').map((w) => T.cuts[w] || w).join(', ');
+      out.push(rowView('gap', old ? '…' : null, old ? null : '…', '', T.cut(a, b, why, old)));
+      return;
+    }
+    const line = rowView(sign === '+' ? 'add' : sign === '-' ? 'del' : 'ctx', a, b, sign === '-' ? '−' : sign.trim(), '');
+    const code = text.trimStart(), solid = /^\S{48,}/.test(code), t = line.lastChild, parts = [];
+    const hang = text.slice(0, text.length - code.length).replace(/\t/g, '    ').length + 4;
+    t.style.paddingLeft = `${hang}ch`;
+    t.style.textIndent = `${solid ? -4 : -hang}ch`;
+    const open = colour(solid ? code : text, lang, sign === '-' ? openOld : openNew, parts);
+    if (sign !== '-') openNew = open;
+    if (sign !== '+') openOld = open;
+    t.append(...parts);
+    const at = nexts[i];
+    const on = (n, c) => n != null && n >= c.from && n <= c.to;
+    const mine = f.cards.filter((c) => c.old ? on(a, c) : isComment(c) ? on(b, c)
+      : (at != null && at >= c.from && at <= c.to) || (b == null && prev != null && prev >= c.from && prev < c.to));
+    if (mine.length) {
+      line.dataset.k = mine.map((c) => c.id).join(' ');
+      for (const c of mine) c.rows.push(line);
+    }
+    if (b != null) prev = b;
+    out.push(line);
+  });
+  return out;
+}
+
+function buildBody(f) {
+  const lang = language(f.path), code = el('div', 'code'), notes = el('div', 'notes');
+  const wires = svg('svg', { 'aria-hidden': 'true' });
+  const rows = f.hunks.flatMap((h, i) => hunkRows(f, h, i === 0, lang));
+  code.append(...rows);
+  const place = new Map(rows.map((r, i) => [r, i]));
+  f.cards.sort((a, b) => (place.get(a.rows[0]) ?? 1e9) - (place.get(b.rows[0]) ?? 1e9) || isComment(b) - isComment(a));
+  for (const c of f.cards) {
+    c.wire = svg('path', { d: 'M0 0' });
+    wires.append(c.wire);
+    notes.append(cardView(c));
+  }
+  if (!f.cards.length) notes.append(el('p', 'none', T.noNotes(f.line)));
+  f.body = el('div', 'body', code, el('div', 'wire', wires), notes);
+  if (f.hunks.some((h) => h.rows.some((r) => r[1] > 9999 || r[2] > 9999))) f.body.classList.add('wide');
+  f.section.append(f.body);
+}
+
+function buildFile(f) {
+  const chevron = svg('svg', { 'aria-hidden': 'true', width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor',
+    'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }, svg('path', { d: 'M3 6l5 5 5-5' }));
+  const name = T.level[f.level - 1], path = el('small', '', f.dir), state = [f.status === 'new' ? T.fresh : f.old ? T.renamed(f.old) : '', f.part ? T.part : ''].filter(Boolean).join(', ');
+  path.title = f.path;
+  f.foldButton = press('fold', () => { f.folded = !f.folded; update(); }, chevron);
+  f.box = check('', () => toggle(f));
+  f.head = el('div', 'head',
+    el('div', '', f.foldButton, el('span', 'level', dot(f.level), name), el('h2', '', ...nameParts(f.name)), f.role ? el('span', 'role', f.role) : null,
+      state ? el('span', 'state', state) : null, el('span', 'tools', size(f), link(f.link, 'GitHub'), el('label', '', f.box, T.mark))),
+    el('div', 'says', el('span', '', f.line), path));
+  f.section = el('section', `l${f.level}`, f.head);
+  f.section.dataset.file = f.id;
+  f.section.setAttribute('aria-label', f.name);
+
+  const said = f.cards.filter(isComment).length;
+  f.sideBox = check(T.markOne(f.name), () => toggle(f));
+  f.side = el('div', `side l${f.level}`, el('label', '', f.sideBox), press('', () => goTo(f), el('span', 'name', ...nameParts(f.name)),
+    el('span', 'about', dot(f.level), el('span', '', f.role ? `${name}, ${f.role}` : name), size(f)),
+    said ? el('span', 'tag', T.comments(said)) : null));
+  f.side.dataset.side = f.id;
+  f.side.title = f.path;
+}
+
+const bar = el('div', 'bar'), nav = el('nav'), main = el('main');
+const seenText = el('span', 'num'), seenBar = el('i'), helpText = el('span', 'help'), more = el('span', 'more');
+const moreText = el('span'), moreButton = press('', () => setLevel(+moreButton.dataset.level));
+const buttons = T.levels.map((name, i) => {
+  const dots = el('span', '', ...[1, 2, 3].slice(0, i + 1).map(dot)), left = el('small', 'num');
+  const b = press('lv', () => setLevel(i + 1), el('span', '', dots, name), left);
+  b.left = left;
+  return b;
+});
+
+function buildPage() {
+  document.body.classList.toggle('bare', !FILES.some((f) => f.cards.length));
+  const first = el('div', '', el('h1', '', `${PR.title} `, el('span', '', `#${PR.number}`)), el('span', 'by', T.by(PR.author, PR.head)),
+    link(PR.url, T.open));
+  if (PR.review && COMMENTS.length) {
+    const b = press('tag', nextComment, T.review(COMMENTS.length));
+    b.title = T.reviewHelp;
+    first.append(b);
+  } else if (PR.review) first.append(el('span', 'tag', T.review(0)));
+  const notices = [PR.mode === 'tests' && T.tests, PR.guessed && FILES.length && T.guessed, !FILES.length && T.nothing].filter(Boolean);
+  const top = el('header', 'top', first, PR.summary ? el('p', '', PR.summary) : null,
+    GENERAL.length ? el('div', 'general', ...GENERAL.map(cardView)) : null,
+    notices.length ? el('p', 'notice', notices.join(' ')) : null);
+
+  const label = el('b', '', T.howMuch), group = el('div', 'levels', ...buttons), keys = el('span', 'keys');
+  label.id = 'levels';
+  group.setAttribute('role', 'group');
+  group.setAttribute('aria-labelledby', 'levels');
+  [['1', '2', '3'], ['J', 'K'], ['V']].forEach((ks, i) => keys.append(...ks.map((k) => el('kbd', '', k)), el('span', '', T.keys[i])));
+  bar.append(label, group, helpText, keys);
+
+  FILES.forEach(buildFile);
+  nav.setAttribute('aria-label', T.list);
+  seenText.setAttribute('aria-live', 'polite');
+  nav.append(el('div', 'progress', seenText, el('span', '', seenBar)), ...FILES.map((f) => f.side));
+  main.append(...FILES.map((f) => f.section), footer());
+  document.body.append(top, ...(FILES.length ? [bar] : []), el('div', 'page', ...(FILES.length ? [nav] : []), main));
+}
+
+function footer() {
+  const kinds = [...new Set(PR.skipped.map((s) => s.kind))].map((k) => [T.kinds[k] || [k, k, k], PR.skipped.filter((s) => s.kind === k)]);
+  const summary = kinds.map(([names, all]) => `${all.length} ${names[all.length === 1 ? 1 : 2]}`).join(', ');
+  const list = el('div', 'out', ...kinds.map(([names, all]) => el('div', '', el('strong', '', `${names[0]}: ${all.length}`),
+    ...all.map((s) => el('div', '', s.old ? `${s.old} → ${s.path}` : s.path)))), FILES.length ? el('span', '', T.inside) : null);
+  const details = el('details', '', el('summary', '', kinds.length ? T.out(PR.skipped.length, summary) : T.outNone), list);
+  details.open = !FILES.length;
+  more.append(moreText, moreButton);
+  return el('footer', '', details, more);
+}
+
+// ---- showing
+
+const y = (e) => e.getBoundingClientRect().top + scrollY;
+const narrow = () => matchMedia('(max-width: 1080px)').matches;
+
+function update() {
+  const list = shown(), seen = list.filter((f) => f.seen).length;
+  for (const f of FILES) {
+    const here = f.level <= level;
+    f.section.hidden = f.side.hidden = !here;
+    if (here && !f.folded && !f.body) buildBody(f);
+    if (f.body) f.body.hidden = f.folded;
+    f.section.classList.toggle('open', !f.folded);
+    f.foldButton.setAttribute('aria-expanded', String(!f.folded));
+    f.foldButton.setAttribute('aria-label', T.fold(f.name, !f.folded));
+    f.box.checked = f.sideBox.checked = f.seen;
+  }
+  buttons.forEach((b, i) => {
+    const all = FILES.filter((f) => f.level <= i + 1), left = all.filter((f) => !f.seen);
+    b.setAttribute('aria-pressed', String(i + 1 === level));
+    b.left.textContent = all.length ? T.left(left.length, left.reduce((s, f) => s + f.size, 0)) : T.empty;
+  });
+  helpText.textContent = [level === 3 && PR.mode !== 'code' ? T.helpTests : T.help[level - 1],
+    COMMENTS.some((c) => c.file) ? T.back : ''].join(' ').trim();
+  seenText.textContent = T.seen(seen, list.length);
+  seenBar.style.width = `${list.length ? Math.round(100 * seen / list.length) : 0}%`;
+  const medium = level < 2 ? FILES.filter((f) => f.level === 2).length : 0, minor = level < 3 ? FILES.filter((f) => f.level === 3).length : 0;
+  more.hidden = !medium && !minor;
+  if (medium || minor) moreText.textContent = T.hides(medium, minor);
+  moreButton.textContent = medium ? T.addMedium : T.showAll;
+  moreButton.dataset.level = medium ? 2 : 3;
+  layout();
+  paint(active ? [active] : []);
+}
+
+// Puts each card beside its lines; one that would touch the card above goes further down.
+function layout() {
+  document.documentElement.style.setProperty('--bar', `${bar.offsetHeight}px`);
+  const flat = narrow(), files = shown().filter((f) => f.body && !f.folded && f.cards.length);
+  const sizes = flat ? [] : files.map((f) => f.cards.map((c) => {
+    const a = c.rows[0], b = c.rows[c.rows.length - 1];
+    return { c, y0: a ? a.offsetTop + 3 : 0, y1: b ? b.offsetTop + b.offsetHeight - 3 : 0, height: c.el.offsetHeight };
+  }));
+  files.forEach((f, i) => {
+    let bottom = 0;
+    const ends = [];
+    for (const { c, y0, y1, height } of sizes[i] || []) {
+      const top = Math.max(y0 - 3, bottom + 8, 6), x = 7 + ends.filter((e) => e > y0).length * 5;
+      const mid = top + 16, from = Math.min(Math.max(mid, y0), y1);
+      ends.push(y1);
+      bottom = top + height;
+      c.el.style.top = `${top}px`;
+      if (c.rows.length) c.wire.setAttribute('d', `M${x - 5} ${y0}H${x}V${y1}H${x - 5}M${x} ${from}${from === mid ? 'H28' : `H20V${mid}H28`}`);
+    }
+    f.body.style.minHeight = flat ? '' : `${bottom + 12}px`;
+  });
+}
+
+function paint(cards) {
+  for (const e of hot) e.removeAttribute('data-hot');
+  hot = cards.flatMap((c) => [c.el, c.wire, ...c.rows]).filter(Boolean);
+  for (const e of hot) e.setAttribute('data-hot', '');
+}
+
+function setCurrent(f) {
+  if (current === f) return;
+  if (current) current.side.removeAttribute('data-cur');
+  current = f;
+  if (!f) return;
+  const s = f.side;
+  s.setAttribute('data-cur', '');
+  if (s.offsetTop + s.offsetHeight > nav.scrollTop + nav.clientHeight) nav.scrollTop = s.offsetTop + s.offsetHeight - nav.clientHeight + 16;
+  else if (s.offsetTop < nav.scrollTop) nav.scrollTop = s.offsetTop - 16;
+}
+function track() {
+  const list = shown();
+  if (lock && list.includes(current)) return;
+  let at = list[0] || null;
+  for (const f of list) if (f.section.getBoundingClientRect().top <= bar.offsetHeight + 60) at = f;
+  setCurrent(at);
+}
+function hold() { clearTimeout(lock); lock = setTimeout(() => { lock = 0; }, 180); }
+function scrollToY(top, smooth) {
+  const near = Math.abs(top - scrollY) < 2 * innerHeight && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+  hold();
+  scrollTo({ top, behavior: smooth && near ? 'smooth' : 'instant' });
+}
+function goTo(f) { setCurrent(f); scrollToY(y(f.section) - bar.offsetHeight); }
+
+// A new filter keeps the file being read where it is, or moves to the next one when the filter hides it.
+function setLevel(n) {
+  if (n === level) return;
+  const at = FILES.indexOf(current), top = current ? y(current.section) - scrollY : 0;
+  let keep = null;
+  if (current && scrollY > 200 && top < bar.offsetHeight + 400) {
+    keep = FILES.slice(at).find((f) => f.level <= n) || FILES.slice(0, at).reverse().find((f) => f.level <= n);
+  }
+  if (keep !== current && active && active.file) active = null;
+  level = n;
+  save();
+  update();
+  if (keep) { setCurrent(keep); scrollToY(y(keep.section) - (keep === FILES[at] ? top : bar.offsetHeight)); } else track();
+}
+function toggle(f) {
+  f.seen = f.folded = !f.seen;
+  if (f.seen && active && active.file === f) active = null;
+  save();
+  const list = shown(), at = list.indexOf(f), rest = [...list.slice(at + 1), ...list.slice(0, at)].filter((x) => !x.seen);
+  const next = f.seen && current === f ? rest[0] : null;
+  update();
+  if (next) goTo(next); else track();
+}
+function activate(c) {
+  active = c;
+  paint([c]);
+  if (!c.file) return scrollToY(y(c.el) - bar.offsetHeight - 16, true);
+  setCurrent(c.file);
+  const top = narrow() || !c.rows.length ? y(c.el) : Math.min(y(c.rows[0]), y(c.el));
+  scrollToY(top - bar.offsetHeight - c.file.head.offsetHeight - 40, true);
+}
+function step(dir) {
+  const cards = [...GENERAL, ...shown().filter((f) => !f.folded).flatMap((f) => f.cards)];
+  let i = cards.indexOf(active);
+  if (i >= 0) i += dir;
+  else {
+    const after = cards.findIndex((c) => y(c.el) >= scrollY + bar.offsetHeight);
+    i = after < 0 ? cards.length - 1 : dir > 0 ? after : Math.max(0, after - 1);
+  }
+  if (cards[i]) activate(cards[i]);
+}
+function nextComment() {
+  const c = COMMENTS[(COMMENTS.indexOf(lastComment) + 1) % COMMENTS.length];
+  lastComment = c;
+  if (c.file && c.file.folded) { c.file.folded = false; update(); }
+  activate(c);
+}
+function copy(text, button) {
+  const say = (ok) => { button.textContent = ok ? T.copied : T.notCopied; };
+  const old = () => {
+    const put = (e) => { e.clipboardData.setData('text/plain', text); e.preventDefault(); };
+    document.addEventListener('copy', put, { once: true });
+    say(document.execCommand('copy'));
+    document.removeEventListener('copy', put);
+  };
+  if (navigator.clipboard) navigator.clipboard.writeText(text).then(() => say(true), old); else old();
+}
+
+restore();
+buildPage();
+update();
+track();
+new ResizeObserver(layout).observe(main);
+new ResizeObserver(layout).observe(bar);
+let waiting = false;
+addEventListener('scroll', () => {
+  if (lock) return hold();
+  if (!waiting) { waiting = true; requestAnimationFrame(() => { waiting = false; track(); }); }
+}, { passive: true });
+main.addEventListener('mouseover', (e) => {
+  const over = e.target.closest('[data-note],[data-k]');
+  const ids = over ? (over.dataset.note || over.dataset.k).split(' ') : [];
+  const cards = ids.map((id) => cardOf.get(id)).filter(Boolean);
+  paint(cards.length ? cards : active ? [active] : []);
+});
+main.addEventListener('mouseleave', () => paint(active ? [active] : []));
+document.addEventListener('keydown', (e) => {
+  if (e.metaKey || e.ctrlKey || e.altKey || !FILES.length) return;
+  const k = e.key.toLowerCase();
+  if (k === '1' || k === '2' || k === '3') setLevel(+k);
+  else if (k === 'j') step(1);
+  else if (k === 'k') step(-1);
+  else if (k === 'v' && current && !e.repeat) toggle(current);
+  else return;
+  e.preventDefault();
+});
+</script>
+</body>
+</html>

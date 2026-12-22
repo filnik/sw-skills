@@ -1,15 +1,16 @@
 #!/bin/bash
 # Runs a sub-task on Codex (codex exec) and prints only its final message; the rest goes to the log.
-# Usage: sub-codex.sh [--full] [--search] [--fast] [--important] [--needs-codex] [--force-folder] [--cd DIR] [--model M] [--effort E] [--name N] (--file PROMPT.md ["parameters"] | "prompt")
+# Usage: sub-codex.sh [--full] [--search] [--fast] [--important] [--needs-codex] [--force-folder] [--cd DIR] [--confined DIR] [--model M] [--effort E] [--name N] (--file PROMPT.md ["parameters"] | "prompt")
 #        sub-codex.sh --send NAME|LOG [--file MSG.md] ["message"]   message to a run: queued while it runs, else it resumes it
 #        sub-codex.sh --inbox BASE                                  the run's side: prints the messages it has not read
 
 dir=$PWD; sandbox=workspace-write; model=gpt-6.2-sol; effort=xhigh; name=task; file=""; fast=auto; extra=()
 important=no; model_set=no; needs_codex=no; force_folder=no; mode=run; target=""
+confined=""; network=true; alone=()
 here=$(dirname "$0")
 self="$(cd "$here" && pwd)/$(basename "$0")"
 while [ $# -gt 0 ]; do
-  case "$1" in --cd|--model|--effort|--name|--file|--send|--inbox) [ $# -ge 2 ] || { echo "missing the value of $1" >&2; exit 2; } ;; esac
+  case "$1" in --cd|--confined|--model|--effort|--name|--file|--send|--inbox) [ $# -ge 2 ] || { echo "missing the value of $1" >&2; exit 2; } ;; esac
   case "$1" in
     --full)  sandbox=danger-full-access; shift ;;
     --search) extra+=(-c web_search=live); shift ;;
@@ -18,6 +19,7 @@ while [ $# -gt 0 ]; do
     --needs-codex) needs_codex=yes; shift ;;
     --force-folder) force_folder=yes; shift ;;
     --cd)    dir=$2; shift 2 ;;
+    --confined) confined=$2; shift 2 ;;
     --model)  model=$2; model_set=yes; shift 2 ;;
     --effort) effort=$2; shift 2 ;;
     --name)   name=$2; shift 2 ;;
@@ -30,6 +32,9 @@ while [ $# -gt 0 ]; do
   esac
 done
 task="$*"
+if [ -n "$confined" ] && { [ "$sandbox" != workspace-write ] || [ ${#extra[@]} -gt 0 ]; }; then
+  echo "--confined does not go with --full or --search" >&2; exit 2
+fi
 out="${TMPDIR:-/tmp}/sub-codex"
 # prefer the Codex app's daemon binary, which updates itself (new models arrive with it); else codex on PATH
 codex_bin="$HOME/.codex/packages/app-server-daemon/current/bin/codex"
@@ -75,10 +80,14 @@ sandbox_probe() {
   rm -f "$probe"
 }
 
+# --confined, for a prompt that holds text written by others: no network, and none of the user's connectors, plugins and
+# command rules, which work outside the sandbox. The rest is in $extra: the account's connectors are on by default.
+confine() { network=false; alone=(--ignore-user-config --ignore-rules); }
+
 codex_resume() { # $1 session id, $2 prompt
   [ -n "$1" ] || { echo "--- sub-codex: no session id to resume" >> "$base.log"; return 1; }
-  ( cd "$dir" && "$codex_bin" exec resume "$1" -m "$model" -c "model_reasoning_effort=$effort" -c "sandbox_mode=$sandbox" \
-      "${extra[@]}" -c sandbox_workspace_write.network_access=true --skip-git-repo-check -o "$outmd" "$2" \
+  ( cd "$dir" && "$codex_bin" exec "${alone[@]}" resume "$1" -m "$model" -c "model_reasoning_effort=$effort" -c "sandbox_mode=$sandbox" \
+      "${extra[@]}" -c sandbox_workspace_write.network_access=$network --skip-git-repo-check -o "$outmd" "$2" \
   ) >> "$base.log" 2>&1 < /dev/null # the prompt is an argument: an inherited open stdin would make codex wait for it
 }
 # one Codex turn into $outmd, setting rc: "-" starts the session with the prompt on stdin, other text resumes it.
@@ -87,8 +96,8 @@ codex_turn() {
   local from id delay
   from=$(( $(wc -l < "$base.log") + 1 ))
   if [ "$1" = - ]; then
-    "$codex_bin" exec -C "$dir" -m "$model" -c "model_reasoning_effort=$effort" -s "$sandbox" "${extra[@]}" \
-      -c sandbox_workspace_write.network_access=true \
+    "$codex_bin" exec "${alone[@]}" -C "$dir" -m "$model" -c "model_reasoning_effort=$effort" -s "$sandbox" "${extra[@]}" \
+      -c sandbox_workspace_write.network_access=$network \
       --skip-git-repo-check --color never -o "$outmd" - >> "$base.log" 2>&1
   else
     codex_resume "$(session_id)" "$1"
@@ -210,7 +219,7 @@ if [ "$mode" = send ]; then
   extra=()
   while IFS=$'\t' read -r k v; do
     case $k in dir) dir=$v ;; model) model=$v ;; effort) effort=$v ;; sandbox) sandbox=$v ;; fast) fast=$v ;;
-      extra) extra+=("$v") ;; esac
+      extra) extra+=("$v") ;; confined) confine ;; esac
   done < "$base.meta"
   read -r weekly _ < <(python3 "$here/quota-route.py" --codex-tier 2>/dev/null)
   outmd="$base.reply-$n.md"
@@ -235,6 +244,13 @@ else
   python3 "$here/quota-route.py" --folder "$dir" || exit 4
 fi
 real=$(cd "$dir" 2>/dev/null && pwd -P) || exit 4
+if [ -n "$confined" ]; then
+  real=$(cd "$confined" 2>/dev/null && pwd -P) || { echo "sub-codex: --confined: $confined is not a folder" >&2; exit 2; }
+  dir=$real; confine
+  extra+=(-c sandbox_workspace_write.exclude_slash_tmp=true -c sandbox_workspace_write.exclude_tmpdir_env_var=true
+    -c "sandbox_workspace_write.writable_roots=[]" -c web_search=disabled -c features.apps=false -c features.plugins=false
+    -c "shell_environment_policy.set.TMPDIR=\"$real\"" -c "shell_environment_policy.set.TMPPREFIX=\"$real/zsh\"")
+fi
 lang=$(python3 "$here/quota-route.py" --language 2>/dev/null); lang=${lang:-English}
 
 # with --file the text that follows is appended to the file: a prompt template and its parameters
@@ -306,7 +322,8 @@ rules above. If any arrived, your final message says, one line each, which ones 
 
 : > "$base.log"; : > "$base.inbox"; echo 0 > "$base.seen"
 { printf 'dir\t%s\nmodel\t%s\neffort\t%s\nsandbox\t%s\nfast\t%s\n' "$real" "$model" "$effort" "$sandbox" "$fast"
-  for x in "${extra[@]}"; do printf 'extra\t%s\n' "$x"; done; } > "$base.meta"
+  for x in "${extra[@]}"; do printf 'extra\t%s\n' "$x"; done
+  [ -z "$confined" ] || printf 'confined\tyes\n'; } > "$base.meta"
 echo $$ > "$base.running"
 trap on_exit EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
 outmd="$base.md"
