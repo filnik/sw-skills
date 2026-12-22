@@ -16,19 +16,21 @@ was decided, and where (a short quote of the user's message, the answers file, t
 
 ## Restore (§5)
 
-A snapshot difference after the runs: say what the runs touched, restore only what is certainly their own, and ask
-if unsure.
+A snapshot difference after the runs: say what the runs touched, restore only what is certainly their own (a lock file
+or a generated source that had no changes before and that a build rewrote), and ask if unsure. The build output in the
+checkout is the user's: nothing deletes it, not even what the runs built.
 
 ## Cleanup run (§5)
 
 When the playbook names a cleanup brief (a template with the placeholders `CHECKOUT`, `BASE` and `REPORT`) and its
 condition holds, start that cleanup on Codex, in the background, once every run, follow-ups and device recheck
 included, has ended and the after-snapshot check (§5) is clean: it edits the tree. It counts toward the Codex
-parallel limit. Go on verifying meanwhile. `<base>` is the one of §1; the brief's data line (§3 item 3) is appended:
+parallel limit, and what it builds or tests runs in the checkout. Go on verifying meanwhile. `<base>` is the one of §1;
+the brief's data line (§3 item 3) and the build line of references/device.md are appended:
 
 ```
 sed -e 's#CHECKOUT#<checkout>#g' -e 's#BASE#<base>#g' -e 's#REPORT#$S/<name>-cleanup-report.md#g' <cleanup brief> > $S/<name>-cleanup.md
-echo '<the data line>' >> $S/<name>-cleanup.md
+printf '%s\n' '<the data line>' '<the build line>' >> $S/<name>-cleanup.md
 bash ~/.claude/skills/sub-codex/scripts/sub-codex.sh --full --effort high --cd <checkout> --name <name>-cleanup --file $S/<name>-cleanup.md
 ```
 
@@ -39,10 +41,11 @@ report gets one Coverage line for it (what it fixed, tests).
 ## Fixes (§7)
 
 After the cleanup run has ended (both edit the same files): apply the findings with advice `fix in the PR` whose fix
-is `1–2 lines` or `small`, done properly with its test, and rerun the affected tests (through `sub-codex` when Gradle
-or iOS). Mark them done in Would do. A bigger fix, or one for a rare case, goes to the user first: its likelihood,
-what the user of the app actually sees, its fix cost, and the minimal option next to declining. An implementation
-gap is a finding like the others: same rule. Commit and push stay the user's.
+is `1–2 lines` or `small`, done properly with its test, and rerun the affected tests in the checkout, one build at a
+time (through `sub-codex` when Gradle or iOS, with the same build line). Mark them done in Would do. A bigger fix, or
+one for a rare case, goes to the user first: its likelihood, what the user of the app actually sees, its fix cost, and
+the minimal option next to declining. An implementation gap is a finding like the others: same rule. Commit and push
+stay the user's.
 
 ## Ticket and PR updates (§6)
 

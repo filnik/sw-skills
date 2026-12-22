@@ -24,7 +24,7 @@ is a `risk`, never a `bug`.
 ## Checks
 
 1. The brief's risks and focus questions for your areas first: answer each one, yes/no or a number, with its
-   evidence.
+   evidence. Reproduce one only when your prompt says "You may build" (`codex/common.md`, Builds).
 2. Then the diff, hunk by hunk:
    - logic and edge cases: null, empty, first and last, boundaries, units;
    - coroutines and concurrency: scope, cancellation, dispatcher, Flow collection lifecycle, races between UI and

@@ -394,8 +394,9 @@ Both skills are instructions plus, for `tested`, one script. What they call live
        for s in review-codex tested sub-codex device-test mobile-design; do ln -s "$repo/skills/$s" ~/.claude/skills/$s; done
        ln -s "$repo/agents/device-tester.md" ~/.claude/agents/device-tester.md
 
-   `review-codex` reads ClickUp tickets through `pick`'s script as `<skill dir>/../pick/scripts/clickup.py`; a link
-   resolves `..` inside the clone, so `pick` needs no link of its own.
+   `review-codex` reads ClickUp tickets through `pick`'s script as `<skill dir>/../pick/scripts/clickup.py`, and clears
+   the build output of a colleague's checkout with `disk-cleanup`'s, the same way; a link resolves `..` inside the
+   clone, so neither needs a link of its own.
 
 2. **A device-test pack.** `tested` maps the ledger's serials to the pack's phone aliases, reads each scenario's
    checks from the pack's `scenarios/`, and lists the phones with no run; `review-codex`'s device stream picks the
@@ -448,9 +449,11 @@ Both skills are instructions plus, for `tested`, one script. What they call live
      the Kotlin Multiplatform defaults.
    - The playbook's `## review-codex` section: the tracker and how to read a ticket, the default repo and where the
      checkouts are, the rule files for the risks, the original a port or rewrite is compared with (its repo, the
-     revision, how to read it, the accepted differences, where work left is tracked), the device stream's runner and
-     phones, the report's words in your language. Its `## tested` section: the answer's words and columns. Its
-     `## device-test` section: the runner.
+     revision, how to read it, the accepted differences, where work left is tracked), the simulator its test runs share,
+     with the commands that take and release it (without one, each review creates its own and deletes it), the commands
+     that make and delete the second tree a run changes to prove a bug (default: a worktree, `<checkout>-scratch`), the
+     device stream's runner and phones, the report's words in your language. Its `## tested` section: the answer's
+     words and columns. Its `## device-test` section: the runner.
 
 No hook: neither skill adds one.
 

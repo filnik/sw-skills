@@ -17,10 +17,12 @@ finding from your report alone: one whose scenario or evidence is not written th
   read-only), `gh` read commands, the project's tracker and analytics backend through your connectors, when you
   have them, read-only.
 - Write only your report, `<output dir>/<report>.md` (`<stream>.md`, or `<stream>-<part>.md` for a
-  part, such as `code-a.md`), and scratch files in `<output dir>/<report>-work/`.
+  part, such as `code-a.md`), and small scratch files in `<output dir>/<report>-work/`: notes, logs, single files.
+- Never a copy of a repo (clone, worktree, `git archive`, `rsync`) and never build output in `<output dir>`, `/tmp`,
+  `$TMPDIR` or a `mktemp` folder. Another revision is read with `git show <rev>:<path>`.
 - No change to the checkout, no git command that writes, no `gh` command that writes (comment, review, label,
-  rerun), no write through any connector, never touch a phone. Gradle, xcodebuild and test runs only when the brief
-  allows them, and only in the copy it gives you.
+  rerun), no write through any connector, never touch a phone. No build and no test run, unless your prompt says "You
+  may build": then as Builds says.
 
 ## Seeing the change
 
@@ -30,6 +32,30 @@ finding from your report alone: one whose scenario or evidence is not written th
 - The repo's rules for the touched areas: the root and nested `CLAUDE.md` or `AGENTS.md` files (and their routing
   tables), plus the rule files and references the brief lists (risky areas, past lessons: read the matching
   sections).
+
+## Builds
+
+Only for the run whose prompt says "You may build".
+
+- **Where**: in the checkout under review, with the project's own commands and output folders. A tool that wants a
+  place for its output (`-derivedDataPath`, `--scratch-path`) gets one inside the checkout that `git check-ignore`
+  confirms. Leave `GRADLE_USER_HOME`, the module caches and `TMPDIR` as they are. In your report quote the lines that
+  matter; the log can go in your scratch folder, a result bundle cannot.
+- **Alone**: two builds in one checkout break each other. Before each build look for one already running there: a
+  Gradle client, `xcodebuild`, `swift-build` or a package manager whose command line or working directory
+  (`lsof -a -p <pid> -d cwd`) is in the checkout; an idle Gradle daemon is not one. Look again every minute until it
+  ends. After 30 minutes stop, and report what you did not run.
+- **Nothing deleted**: no `clean` task and no build folder removed, they may be the user's. Claude cleans up after the
+  review.
+- **The change stays as it was**: compare `git status --porcelain` and `git diff HEAD | shasum` before your first build
+  and after your last. No flag that records snapshots or updates a lock file. When a build rewrote a tracked file that
+  had no changes, put that file back (`git show HEAD:<path> > <path>`); a file that already had changes, leave it.
+  Name both in your report.
+- **Code changed to prove a bug** (a throwaway test, a mutation, a run on the base commit): only in the second tree your
+  prompt names, where you may edit and build freely. It starts at the head commit: when the working tree counts, first
+  bring the rest over, `git -C <checkout> diff HEAD --binary | git -C <second tree> apply` and the untracked files;
+  also the ignored settings the build reads, such as `local.properties`, never a `.env`. No second tree in your prompt:
+  leave the finding `reasoned` and write what would prove it.
 
 ## Order of work
 

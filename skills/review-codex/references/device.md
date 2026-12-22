@@ -21,13 +21,15 @@ Codex).
   `python3 ~/.claude/skills/device-test/scripts/devtest.py --owner review-codex devices`: the pack's default Android
   phone, plus its default iPhone when connected (`default_for` in the `pack.json` of the folder `devices` prints),
   unless the diff touches one platform only. A phone leased by another owner: ask;
-- worktree = the checkout, owner `<runner>-<name>`, red proof: none unless the user asks (it needs a base build);
+- worktree = the checkout, owner `<runner>-<name>`, red proof: none unless the user asks (its base build is made in
+  the second tree, SKILL.md §4);
+- the build line: "Build in the worktree, in the project's own ignored output folders, once no other build is running
+  there. No build, DerivedData or copy of the repo in a temp folder or among this run's files.";
 - the data line of the brief (§3 item 3).
 
-It starts with the Codex runs, in §4's order (intent, code, parity, device, tests, analytics), on its runner: the
-`device-tester` agent in the background with the plan as its prompt, or the runner and command the playbook gives;
-on Codex it counts toward the Codex parallel limit, and so does a recheck. It builds in the checkout and is the only
-run that touches shared machine state, the tests run's own simulator aside (§4).
+It starts when its turn to build comes (§4, Builds), on its runner: the `device-tester` agent in the background with
+the plan as its prompt, or the runner and command the playbook gives; on Codex it counts toward the Codex parallel
+limit, and so does a recheck. It is the only run that touches the phones, mounts or a local server.
 
 ## Event count, only when there is a doubt
 
@@ -50,7 +52,7 @@ not show those lines: the check is unverified there, with why.
 - An `AC` the intent stream calls met while the phone fails it, or the reverse, is a point to settle, not two
   answers.
 - A recheck in the follow-up round is a rerun plan for the same runner (on Codex, `--effort high` when it runs an
-  existing scenario as is).
+  existing scenario as is). It waits for its turn to build like every follow-up, with the same build line in its plan.
 - A device stream on another runner that fails (quota, login, crash, sub-codex exit 5) falls back to the
   `device-tester` agent with the same plan.
 

@@ -42,8 +42,8 @@ own `knowledge_base` block, else `INDEX.md`); without it, the ticket and the PR 
 prints this skill's playbook section, and nothing else of it; `… section device-test` too when the device stream
 runs. Where a section and this skill both speak, the section wins: it names the tracker, the ticket and plan files,
 the repos and checkouts, the rule files, the original a port is compared with, the leak, security and analytics
-references, the cleanup brief, how the ticket and the PR text get updated, how the run copies are deleted, and the
-report's words. No playbook or no section: the defaults below.
+references, the cleanup brief, how the ticket and the PR text get updated, the shared simulator, the commands of the
+second tree (§4), how a leftover in `$S` is deleted, and the report's words. No playbook or no section: the defaults below.
 
 ## 1. Target and owner
 
@@ -73,8 +73,9 @@ Owner: **the user's own work** in checkout mode, or when the PR's `author.login`
 read [references/mine.md](references/mine.md) now. **A colleague's PR**: read
 [references/colleague.md](references/colleague.md) now.
 
-Snapshot into `$S/<name>-before.txt`, to prove afterwards that no run changed anything: `git -C <checkout>` with
-`rev-parse HEAD`, `status --porcelain` and `diff HEAD | shasum`; on any PR also the id, author and time of each
+Snapshot into `$S/<name>-before.txt`, to prove afterwards that no run changed the change under review: `git -C
+<checkout>` with `rev-parse HEAD`, `status --porcelain` and `diff HEAD | shasum`, and the untracked files with
+`(cd <checkout> && git ls-files -z --others --exclude-standard | xargs -0 shasum)`; on any PR also the id, author and time of each
 review, PR comment and inline review comment, so one that arrives during the runs shows up:
 `gh pr view <n> --json reviews,comments --jq '(.reviews[],.comments[])|[.id,.author.login,(.submittedAt //
 .createdAt)]|@tsv'` and `gh api repos/<owner>/<repo>/pulls/<n>/comments --paginate --jq
@@ -186,7 +187,7 @@ Then write, for the brief and for §5:
    tests to start from, the ported part, where accepted differences and scope limits are written, and where work left
    is tracked, with the search to use. Differences you already noticed go in as questions, never as the answer.
    Intent uses the same tracker and search. Name both in Sources even when parity does not run.
-8. **Builds**: what §4 allows each stream.
+8. **Builds**: which runs may build or run tests and what each one runs; every other run only reads (§4).
 9. **Output**: dir `$S/<name>/`; final message in the user's language when the playbook says so.
 
 ## 4. Launch
@@ -195,7 +196,8 @@ In one message, each run one Bash call alone with `run_in_background: true` (pla
 `sub-codex`), up to the quota line's Codex parallel limit ("At most N Codex runs in parallel"). The limit counts every
 Codex run of the review: the prep, the parts of every stream, the device run when it runs on Codex, the check, the
 follow-ups and the cleanup. Past it, start the rest as runs end, in this order: intent, code, parity, device
-(references/device.md), tests, analytics, and `a` first inside a stream.
+(references/device.md), tests, analytics, and `a` first inside a stream. The runs that build keep their own queue
+(Builds, below).
 
 ```
 bash ~/.claude/skills/sub-codex/scripts/sub-codex.sh --full <flags> --cd <checkout> --name <name>-<stream> --file $S/<name>-brief.md "Stream: <stream>"
@@ -207,18 +209,28 @@ bash ~/.claude/skills/sub-codex/scripts/sub-codex.sh --full --cd <checkout> --na
   (playbook): analytics `b` when the diff renames or removes an event or property, and intent `a` (or unsplit intent)
   and parity parts when they search the tracker.
 - `--full`: `gh` needs the keychain, build tools write outside the checkout, and the reports land in `$S`.
-- Builds: the device run builds in the checkout and is the only run that touches shared machine state (phones,
-  simulators, mounts, a local server), the tests run's own simulator aside (next bullet). Any other run that builds
-  or runs tests (tests `b` by default, code when a focus question needs a reproduction) gets its own copy without
-  git (a linked worktree's `.git` shares the original's index) and build output (Gradle, Kotlin, SwiftPM, Xcode),
-  with untracked config such as `local.properties` kept: `rsync -a --exclude .git --exclude build/ --exclude
-  .gradle/ --exclude .build/ --exclude .kotlin/ --exclude DerivedData/ --exclude .env --exclude '.env.*'
-  <checkout>/ $S/<name>-<run>-tree/` (`<run>` is the stream and part, as in `--name`); its prompt adds "Your copy:
-  <path>; build and test only there; read the change in <checkout>". The others: "Do not run Gradle or xcodebuild."
-- Native tests: the run that executes tests (tests `b`, or the unsplit tests stream) first reads which suites CI
-  really ran at the head (a green workflow can hide skipped jobs), then runs the skipped ones that cover the change.
-  A simulator suite runs on a simulator it creates, named `<name>-tests`: only that UDID, deleted at the end, also
-  after a failure; never another simulator, never a physical phone. Its prompt says so (codex/tests.md).
+- **Builds** go in the checkout under review, the user's own or the one at the PR head, with the project's own
+  commands and their output in folders git ignores there (codex/common.md, Builds). No copy of the repo and no build
+  output ever goes in `$S`, a `-work` folder or a temp folder, where nothing removes them: `$S` holds reports, logs
+  and small scratch files.
+- **One building run at a time**, follow-ups and rechecks included. The queue: tests `b` (or the unsplit tests
+  stream), a code run whose question needs a reproduction, the device run, the follow-ups; each starts when the one
+  before has ended (the check run waits for the first two, not for the phones). Its prompt adds "You may build: <what
+  to run>". Every other run starts at once, with "Do not build or run tests."
+- **Second tree**: only a run that has to change code to prove a bug (a throwaway test, a mutation, a test on the base
+  commit) gets a copy, one for the whole review, `<checkout>-scratch` beside the checkout. You make it when the first
+  run needs it, with the playbook's command, else `git -C <checkout> worktree add --detach <checkout>-scratch <head
+  SHA>`, and write in the state file that this review made it. The prompt adds "Second tree: <path>". It waits in the
+  same queue, and a later run gets the same tree with its builds, once the last run's changes are thrown away (the
+  playbook's command, else `git restore -SW .` and `git clean -fd` in that tree and nowhere else). One is already
+  there: on a colleague's PR a stopped review left it, use it the same way; on the user's own work take it only when it
+  has no changes and no process works in it, else leave it and report that proof as not done.
+- Native tests: the run that executes tests first reads which suites CI really ran at the head (a green
+  workflow can hide skipped jobs), then runs the skipped ones that cover the change. A simulator suite runs on the
+  simulator the playbook names, taken and released with the playbook's command, also after a failure; when it is busy
+  the run waits for it, up to 30 minutes, then reports the suite as not run. Only when the playbook names none: one it
+  creates, named `<name>-tests`, deleted at the end, also after a failure. Only that UDID, never another simulator,
+  never a physical phone. Its prompt gives the command (codex/tests.md).
 - Tell the user in one line what started (target, checkout, streams, phones). While they run, do not review the
   change yourself.
 
@@ -226,8 +238,9 @@ bash ~/.claude/skills/sub-codex/scripts/sub-codex.sh --full --cd <checkout> --na
 
 Keep `$S/<name>-state.md` up to date as you go: the runs landed or failed (with their flags and their counts by
 severity), your decision on each finding and gap by its id in `check.md` (advice, or dropped and why; no copy of what
-is written there), what you opened and overturned, and whether the follow-up round was used. After a compaction, read
-it again (and `ls $S/<name>-followup-*`) before going on.
+is written there), what you opened and overturned, whether the follow-up round was used, whose turn it is to build and
+whether this review made the second tree. After a compaction, read it again (and `ls $S/<name>-followup-*`) before
+going on.
 
 1. **As each stream lands**, note it in the state file from its notice and open no report. Device:
    references/device.md.
@@ -257,19 +270,35 @@ it again (and `ls $S/<name>-followup-*`) before going on.
    settle (a `reasoned` bug that matters, an `AC` contradicted by the phone, a gap only a test run proves, an event
    count): one short brief per point, `$S/<name>-followup-<k>.md`, same command, `--name <name>-followup-<k>`, `<k>`
    being the number of the point; the points start together as parallel runs (§4's limit), each with the flags of its
-   difficulty (§2). `--cd` is always the checkout: sub-codex refuses other folders (exit 4). A follow-up that builds
-   gets or reuses a copy (§4), and its path goes in the prompt. What is still open after it goes in the report as
-   open.
+   difficulty (§2). `--cd` is always the checkout: sub-codex refuses other folders (exit 4). The ones that build start
+   one after the other, in the checkout, or in the second tree when they have to change code (§4). What is still open
+   after it goes in the report as open.
 6. In this order: once every follow-up and device recheck has ended, snapshot again into `$S/<name>-after.txt`, with
    the same commands, and compare. A new review or comment by someone else, or by a bot, is not a run's doing: read
    it, it may change a finding. One under the user's own login may be a run's: show it to the user. Any other
    difference, show it too; what to restore is in the owner's reference. Only then, on the user's own work, the
    cleanup run (references/mine.md).
-7. Last, before the report, without asking (the user's standing approval) and also when the review ends incomplete:
-   delete the `$S/<name>-*-tree/` copies, with the playbook's command, else `rm -rf`. First check that each target is
-   inside `$S`, matches that pattern and has no `.git`; one that has it is not deleted, and you say so. A Bash
-   sandbox that stops the deletion midway: run it with the sandbox off. Also delete a leftover `<name>-tests`
-   simulator. Reports, briefs and the state file stay.
+7. **Clean up**, last, before the report, without asking (the user's standing approval): also when a run failed, when
+   the review ends incomplete, and when the user stops it (stop its runs first).
+   - The second tree, when this review made it or the PR is a colleague's: the playbook's command, else `git -C
+     <checkout> worktree remove --force <checkout>-scratch`. What was built in it goes with it.
+   - On a colleague's PR, the build output of its checkout: `python3
+     "${CLAUDE_SKILL_DIR}/../disk-cleanup/scripts/disk_cleanup.py" build-output <checkout>`, with the sandbox off. It
+     deletes only ignored build folders, and leaves them, saying why, when somebody works in that checkout. Never on
+     the user's own work: that build output is theirs.
+   - A simulator still taken is released, a leftover `<name>-tests` deleted.
+   - Nothing big is left in `$S` or, since the before-snapshot, in the temp folders:
+
+     ```
+     { du -sm $S/<name>*; find /tmp/ "$(getconf DARWIN_USER_TEMP_DIR || echo /tmp/)" -mindepth 1 -maxdepth 1 ! -name 'claude-*' -newer $S/<name>-before.txt -exec du -sm {} +; } 2>/dev/null | awk '$1 > 50'
+     ```
+
+     A build or a copy of the repo it shows, made by a run of this review (under `$S/<name>*`, or a path that run's
+     report or log names), should not be there: delete it with the playbook's command, else `rm -rf` on that one
+     absolute path, and name the run in the report. Somebody else's folder, a log, the reports, the briefs and the
+     state file stay.
+
+   A run started later (a recheck the user asks for, a fix of §7) ends with this step too.
 
 A run that fails (quota, login, crash): say which; a failed part makes its stream incomplete. sub-codex's exit 5 is
 not a failure: make the Agent call it prints. The device stream falls back as references/device.md says; for the
@@ -285,4 +314,4 @@ report as it says, from the verdict to the recap.
 ## 7. After
 
 The user's own work: fixes and text updates as references/mine.md says. A colleague's PR: comments as
-references/colleague.md says. Commit and push stay the user's.
+references/colleague.md says. What builds here follows §4 and ends with §5 step 7. Commit and push stay the user's.

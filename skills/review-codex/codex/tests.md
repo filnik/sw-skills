@@ -20,10 +20,13 @@ steps 5–6 (CI and the test run) and writes the third.
 5. CI, when there is a PR: `gh pr checks <n>` and the test jobs at the head SHA: which suites CI really ran, job by
    job (a green workflow can hide skipped jobs). A test job skipped by the test selection while the change touches
    its module is a finding.
-6. When the brief allows it, run the unit tests of the touched modules once, in the copy it gives, plus the suites
-   CI skipped that cover the change, and report the result. A simulator suite runs on a simulator you create, named
-   `<name>-tests` (`<name>` as in your run's name): use only its UDID, and delete it at the end, also after a
-   failure. Never another simulator, never a physical phone.
+6. When your prompt says "You may build", run the unit tests of the touched modules once, in the checkout
+   (`codex/common.md`, Builds), plus the suites CI skipped that cover the change, and report the result. A simulator
+   suite runs on the simulator your prompt names: take it and release it with the commands given there, also after a
+   failure; when it is busy, wait up to 30 minutes, then report the suite as not run. When the prompt says there is
+   none, create one named `<name>-tests` (`<name>` as in your run's name) and delete it at the end, also after a
+   failure. Use only that UDID, with parallel testing off (it would clone the simulator). Never another simulator,
+   never a physical phone.
 
 Per gap: the test to add, with the file it belongs in (next to the existing tests of that class), its name, the
 arrange/act/assert in 3–5 lines, and size `small` or `large`. A missing test is a `risk`, never a `bug`: `bug` is a

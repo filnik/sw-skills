@@ -19,7 +19,7 @@ propose them and say so. Your report is `<output dir>/check.md`.
    the same behaviour before the change. Then one verdict:
    - `holds`: you followed the scenario in the code from its trigger to its effect;
    - `does not hold`: you can show the line that stops it. "Unlikely" is not enough: lower the likelihood instead;
-   - `unsure`: reading does not settle it; say what would (a test, a phone, a count).
+   - `unsure`: reading does not settle it; say what would (a test, a phone, a count). You do not run it yourself.
 3. Work out likelihood, impact and fix cost again, from who reaches the path. When yours differs from the reviewer's,
    give both and why.
 4. Nits: only that the cited line says what they claim.
