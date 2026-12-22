@@ -1654,6 +1654,85 @@ def test_a_tool_pointed_at_a_folder_with_other_files_loses_only_what_the_tool_wr
             assert sorted(os.listdir(tmp / name)) == ["Sources", "notes.md", "result.xcresult", "run.log"], os.listdir(tmp / name)
 
 
+def test_a_link_a_tool_makes_in_its_build_folder_goes_as_a_link_and_what_it_points_to_stays():
+    with temp_world() as (tmp, _):
+        write(H / "link-target/keep.txt")
+        links = {"swift/debug": "out/Products/Debug", "swift/release": H / "link-target", "whole/debug": H / "link-target",
+                 "xcode/Products": H / "link-target", "app/.build/debug": H / "link-target"}
+        for name, files in (("swift", ("workspace-state.json", "checkouts/A/a.swift", "out/Products/Debug/x.o", ".buildSystem_debug")),
+                            ("whole", ("workspace-state.json", "checkouts/A/a.swift")),
+                            ("xcode", ("XCBuildData/a", "build.db", "out/x.o", "run.log"))):
+            for f in files:
+                write(tmp / name / f)
+        app = pushed("app-1", H / "linkpool")
+        write(app / ".git/info/exclude", ".build/\n")
+        write(app / ".build/checkouts/a")
+        for at, to in links.items():
+            (app / ".build/debug" if at.startswith("app/") else tmp / at).symlink_to(to)
+        age(tmp)
+        rows, _ = temp_scan()
+        assert sorted(rows) == [str(tmp / n) for n in ("swift", "whole", "xcode")], rows
+        assert {str(tmp / n) for n in ("swift/debug", "swift/release")} <= set(rows[str(tmp / "swift")]["paths"]), rows
+
+        def starts(paths):
+            done = real(paths)
+            dc.processes = lambda fresh=False: f"swift-build[5] {tmp}/swift/out"
+            return done
+        real, dc.set_aside = dc.set_aside, starts
+        try:
+            out = temp_clean({"swift": rows[str(tmp / "swift")]}, all_safe=True)
+        finally:
+            dc.set_aside, dc.processes = real, lambda fresh=False: ""
+        assert "put back" in out and os.readlink(tmp / "swift/debug") == "out/Products/Debug", out
+        out = temp_clean(rows, all_safe=True)
+        assert "skipped" not in out and "✗" not in out, out
+        assert os.listdir(tmp / "swift") == [".buildSystem_debug"] and os.listdir(tmp / "xcode") == ["run.log"], out
+        assert not (tmp / "whole").exists(), out
+        age(app)
+        out = night({"pools": [{"root": "~/linkpool", "checkouts": ["app-*"], "build_dirs": [".build"]}]}, daily=False)
+        assert not (app / ".build").exists() and (app / "src.js").is_file(), out
+        assert sorted(os.listdir(H / "link-target")) == ["keep.txt"], ("no link was followed", os.listdir(H / "link-target"))
+
+
+def test_a_temp_build_behind_a_link_and_a_link_outside_a_build_folder_are_never_deleted():
+    with temp_world() as (tmp, _):
+        for f in ("workspace-state.json", "checkouts/A/a.swift", "notes.md"):
+            write(tmp / "job/swift" / f)
+        (tmp / "job/swift/debug").symlink_to("checkouts")
+        node = tmp / "real/web"
+        write(node / "package.json", "{}")
+        write(node / "node_modules/p/a.js")
+        age(tmp)
+        rows, _ = temp_scan()
+        assert len(rows) == 2, rows
+        swift, modules = rows[str(tmp / "job/swift")], rows[str(node / "node_modules")]
+        (tmp / "job").rename(tmp / "moved")
+        (tmp / "job").symlink_to(tmp / "moved")
+        (tmp / "other").mkdir()
+        (tmp / "other/node_modules").symlink_to(node / "node_modules")
+        loose = {**modules, "path": str(tmp / "other"), "paths": [str(tmp / "other/node_modules")]}
+        above = {**swift, "path": str(tmp), "paths": [str(tmp / "job/swift/debug")]}
+        out = temp_clean({"a": swift, "b": loose, "c": above}, all_safe=True)
+        assert out.count("skipped") == 3, out
+        assert sorted(os.listdir(tmp / "moved/swift")) == ["checkouts", "debug", "notes.md", "workspace-state.json"], out
+        assert (tmp / "other/node_modules").is_symlink() and (node / "node_modules/p/a.js").is_file(), out
+
+
+def test_a_row_offers_only_the_parts_that_clean_takes_and_one_file_left_is_enough():
+    with temp_world() as (tmp, _):
+        for f in ("workspace-state.json", "checkouts/A/a.swift", "manifest.pif", "notes.md", "out/x.o"):
+            write(tmp / "swift" / f)
+        write(tmp / dc.KEEP, "swift/out\n")
+        age(tmp)
+        dc.processes = lambda fresh=False: f"git[5] {tmp}/swift/checkouts/A\nvi[6] {tmp}/swift/workspace-state.json"
+        rows, _ = temp_scan()
+        assert [r["paths"] for r in rows.values()] == [[str(tmp / "swift/manifest.pif")]], rows
+        for r in rows.values():
+            r["auto"] = True
+        out = temp_clean(rows, all_safe=True)
+        assert sorted(os.listdir(tmp / "swift")) == ["checkouts", "notes.md", "out", "workspace-state.json"], out
+
+
 def test_a_temp_build_written_in_a_day_or_in_use_or_tracked_or_protected_is_not_offered_and_a_busy_folder_goes_by_number():
     with temp_world() as (tmp, _):
         gradle_module(tmp / "fresh/app", time.time() - 3 * 3600)

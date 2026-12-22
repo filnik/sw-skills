@@ -253,6 +253,12 @@ def plain(p):
     return os.path.realpath(p) == str(p)
 
 
+def part_link(q):
+    """A symlink with none above it, like SwiftPM's `debug` in its build folder: moving, measuring and deleting it touch
+    the link itself, never its target."""
+    return os.path.islink(q) and plain(os.path.dirname(q))
+
+
 def kept(p):
     """Protected by a KEEP file in it (deleting it would take what the file protects) or in a folder above it,
     up to HOME; a KEEP file that lists patterns protects only the entries below it that match."""
@@ -1422,7 +1428,7 @@ def build_parts(d, kind, kids):
 def temp_part(q):
     """Whether q still is, or is an entry of, a regenerable folder: what the fence asks of each path."""
     q = Path(q)
-    for d in (q, q.parent):
+    for d in [q.parent] if q.is_symlink() else [q, q.parent]:
         kids = names_in(d)
         kind = build_kind(str(d), kids, names_in(d.parent))
         if kind and str(q) in build_parts(d, kind, kids):
@@ -1580,14 +1586,15 @@ def temp_items(hours, cwd="/"):
         for d, kind, copy, parts in builds:
             tracked_here = tracked_in(copy, parts)
             for q in parts:
-                if q in facts and q not in tracked_here and not facts[q][2]:
+                if q in facts and q not in tracked_here and not facts[q][2] and not kept(q):
                     group = groups.setdefault(str(temp_owner(q)[0]), ([], {}))
                     group[0].append(q)
                     group[1][kind] = None
         items = []
         for owner, (go, kinds) in groups.items():
             worker = hold(owner, blob, ())
-            items.append({"cat": "temp", "path": os.path.commonpath(go), "kind": "dirs", "paths": go, "hours": hours,
+            folder = os.path.commonpath([q if plain(q) and os.path.isdir(q) else os.path.dirname(q) for q in go])
+            items.append({"cat": "temp", "path": folder, "kind": "dirs", "paths": go, "hours": hours,
                           "measure": [], "size": sum(facts[q][0] for q in go), "auto": not worker,
                           "reason": f"{', '.join(kinds)} · {len(go)} folders · left by {temp_owner(go[0])[1]} · last used "
                                     + ago(max(facts[q][1] for q in go))
@@ -2245,12 +2252,18 @@ def used_checkout(p, since):
     return f"touched recently ({short(t)})" if t else None
 
 
+def temp_busy(item):
+    """Who uses what a temp row deletes, or None: its paths, not the rest of the folder they are in."""
+    busy = held([item["path"]] if item.get("copy") else item["paths"], fresh=True)
+    return busy_now(item["path"]) if busy is None else next(iter(busy.values()), None)
+
+
 def recheck_temp(item, p):
     """The same questions as temp_items, asked again."""
     if inside(os.path.realpath(os.getcwd()), [p]):
         return "the folder this session runs in"
     paths = [item["path"]] if item.get("copy") else item["paths"]
-    bad = next((q for q in paths if not plain(q) or kept(q)), None)
+    bad = next((q for q in paths if not (plain(q) or part_link(q) and not item.get("copy")) or kept(q)), None)
     if bad:
         return f"protected or behind a symlink ({short(bad)})"
     cutoff = time.time() - item["hours"] * 3600
@@ -2262,10 +2275,7 @@ def recheck_temp(item, p):
             return f"it holds {short(evidence)}"
     if item.get("copy") and copy_loss(p, item["apart"]) != item["loss"]:
         return "what it would lose changed after the scan"
-    busy = held(paths, fresh=True)
-    if busy is None:
-        return busy_now(p)
-    return next(iter(busy.values()), None)
+    return temp_busy(item)
 
 
 def remove(p):
@@ -2314,7 +2324,7 @@ def set_aside(paths):
 def started(item, moved):
     """Why an item just set aside must go back, or None: someone who came between the recheck and the move."""
     p, build = item["path"], item["cat"] == "checkout-build"
-    why = busy_now(p, fresh=True, builds=build and bool(item.get("pool")))
+    why = temp_busy(item) if item["cat"] == "temp" else busy_now(p, fresh=True, builds=build and bool(item.get("pool")))
     if not why and item.get("checkout"):
         why = busy_now(item["checkout"], builds=True)
     if not why and build:
