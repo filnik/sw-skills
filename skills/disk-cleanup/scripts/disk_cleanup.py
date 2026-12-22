@@ -3,29 +3,35 @@
 
     disk_cleanup.py scan [--roots DIR,DIR] [--days 14] [--derived-days 7] [--cache-hours 24] [--plan FILE] […]
     disk_cleanup.py clean --plan FILE (--all-safe | --cat CAT,CAT | --ids 1,4,7-12) [--dry-run]
-    disk_cleanup.py nightly [--idle-hours 8] [--dry-run]
+    disk_cleanup.py nightly [--idle-hours 8] [--daily] [--dry-run]
+    disk_cleanup.py build-output CHECKOUT [--dry-run]
     disk_cleanup.py --config FILE scan|clean|nightly …   (that config file, not the one found from here)
 
 scan only reads: it measures, writes a numbered plan and prints the report. clean deletes only what was picked and
-re-checks each item right before: anything that changed since the scan is skipped, with the reason. nightly runs
-unattended (launchd, cron): with no plan and nobody to ask, it deletes only regenerable output - the build folders of
-idle pool checkouts, DerivedData, the configured device leftovers - and Kap's old temp recordings, each re-checked
-like in clean. In a pool that opts in with "nightly_delete_days" it also deletes whole the linked worktrees that are
-clean, pushed and idle that long, with `git worktree remove`: their repo stays and makes them again.
-Categories: recordings, checkouts, checkout-build, sources, xcode, gradle, devices, packages, cache (in --all-safe
-unless marked ⚠) and look (only by --ids).
+re-checks each item right before: anything that changed since the scan is skipped, with the reason. nightly is the
+unattended run (launchd, cron), as often as once an hour while people work: with no plan and nobody to ask, it deletes
+only regenerable output - the build folders of idle pool checkouts and DerivedData, neither used in the last
+--idle-hours. Once a day, in its first run after 4:00 (or with --daily), it also deletes the configured device
+leftovers, Kap's old temp recordings and, in a pool that opts in with "nightly_delete_days", whole linked worktrees
+that are clean, pushed and idle that long, with `git worktree remove`: their repo stays and makes them again.
+build-output deletes the build output of one checkout now, for whoever has just finished building somebody's change
+there: not when it has uncommitted changes, when a session claimed it or when another process uses it.
+Two of clean, nightly and build-output never run together: the second one says so and stops. The output of nightly appended (>>) to a file
+with disk-cleanup in its name is kept under 1 MB: the oldest lines go.
+Categories: recordings, checkouts, checkout-build, sources, temp, xcode, gradle, devices, packages, cache (in
+--all-safe unless marked ⚠) and look (only by --ids).
 A folder holding a .disk-cleanup-keep file is never proposed nor deleted, nor is anything under it; when the file
 lists names (patterns, one per line, # for comments), only those are protected. Nothing behind a symlink is deleted.
 Never reads ~/Library/Containers, ~/Library/Group Containers or ~/Pictures (macOS asks for permission there).
 
 Config: the "disk_cleanup" block of .claude/config/project.json, the first one found from the current folder upward
-that has it; with none (the nightly run starts in /), the one the last run found. All keys optional:
+that has it; with none (the unattended run starts in /), the one the last run found. All keys optional:
     {"disk_cleanup": {
       "pools": [{"root": "~/work", "checkouts": ["app-[0-9]*", "ws-*/*"], "claims": ".pick/claims.json",
                  "build_dirs": ["build", ".gradle"], "nightly_delete_days": 7}],
       "video_dirs": [{"path": "~/work/product", "skip": ["assets"]}],
       "signed_apps": "~/.cache/signed-apps", "phone_db_copies": "~/.cache/phones/*/db",
-      "measure": ["~/work/.app.git"], "defaults": {"derived_days": 2},
+      "measure": ["~/work/.app.git"], "defaults": {"derived_days": 2}, "temp_roots": ["~/scratch"],
       "source_archives": {"marker": ".devtest-source-archive.json", "source_dirs": ["app"], "folders": ["~/work/runs"],
                           "depth": 8}}}
 pools: folders of checkouts a script creates and reuses (glob patterns under root). An idle clean one is offered
@@ -33,10 +39,15 @@ whole; its build output goes sooner than other checkouts' (not touched today; 7 
 claims: a JSON file {"<checkout path>": {"pid": N}}; a live pid reserves that checkout. Or a slots file, as an object
 {"file": "~/.app/slots.json", "entries": "slots", "folder": "{repo}-{id}", "repos": "repos"}: each entry of the object
 at `entries` reserves the folders `folder` names, with its key as {id} and each name of its `repos` list as {repo}.
+"waiting_phases": ["review"] in that object names the values of an entry's `phase` in which its checkouts only wait:
+they are never deleted whole, but once idle they lose their build output like unclaimed ones.
+"sessions": {"field": "session", "folders": ["~/.claude/sessions"]} next to it keeps that build while the agent session
+named in the entry's `field` is open: a *.json file in one of `folders` has its "sessionId" and a "pid" that runs. A tab
+whose conversation was cleared shows another id: nightly and clean remember the process each named session ran in.
 build_dirs: the only build folder names its checkouts lose, whatever they are (default: every name in BUILD_DIRS).
 whole: false keeps the pool's checkouts from ever being offered or deleted whole (only their build output goes);
-"ask" offers them by number only. nightly_delete_days: the nightly run deletes the pool's linked worktrees that scan
-would offer whole once idle that many days; never a clone, a main checkout or a bare repo. Without it the nightly run
+"ask" offers them by number only. nightly_delete_days: the unattended run deletes the pool's linked worktrees that scan
+would offer whole once idle that many days; never a clone, a main checkout or a bare repo. Without it the unattended run
 deletes no checkout of the pool.
 source_archives: device-test's source copies (folders made with git archive, marked by a manifest of kind git-archive,
 a 40-hex commit and prepared_at), found under the scan roots and `folders`, `depth` folders down (8), offered whole
@@ -46,11 +57,15 @@ video_dirs: videos there are offered by number only, `skip` names subfolders lef
 signed_apps: one folder per signed app copy, named like its checkout or holding a `checkout` file with its path.
 phone_db_copies: folders of DB copies (one folder per copy): all but the newest go.
 measure: more folders measured in INFO. defaults: option defaults, e.g. {"derived_days": 2, "days": 20}.
+temp_roots: folders searched for builds and repo copies left behind, besides the user's temp dir and /tmp. Only scan
+and clean look there, never the unattended run.
 Stdlib only, Python 3.9+.
 """
 import argparse
 import calendar
+import ctypes
 import datetime
+import fcntl
 import fnmatch
 import functools
 import glob
@@ -59,6 +74,7 @@ import os
 import plistlib
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -85,6 +101,15 @@ DEFAULT_ROOTS = ["Documents", "Developer", "Projects", "code", "src", "dev"]
 STATE = HOME / ".cache/disk-cleanup/last-run.json"
 NIGHTLY = HOME / ".cache/disk-cleanup/last-nightly.json"
 REMEMBERED = HOME / ".cache/disk-cleanup/config-path"
+TABS = HOME / ".cache/disk-cleanup/tabs.json"  # read_tabs
+TABS_LOST = False  # it was broken when this run started
+LOCK = HOME / ".cache/disk-cleanup/lock"
+ASIDE = HOME / ".cache/disk-cleanup/aside"  # where a folder waits for its last check, out of everyone's way
+LOG_MAX = 1 << 20
+# A copy keeps the old modification times of its files, never their change time: both say when a file was written.
+WRITTEN = "mc"
+DAILY_HOUR = 4  # the once-a-day part of the unattended run waits for this hour
+TMP_DIR = Path(os.path.realpath("/tmp"))
 KEEP = ".disk-cleanup-keep"
 SOURCE_MARKER = ".devtest-source-archive.json"  # the manifest device-test leaves in a source copy made with git archive
 ARCHIVE_DEPTH = 8  # folders below a root that the search for source copies goes
@@ -154,6 +179,7 @@ SECTIONS = [
                        "{days} days (sources and .git never touched)"),
     ("sources", "SOURCE COPIES · device-test source archives (a manifest marks them) where no file changed for "
                 "{archive_days} days, deleted whole"),
+    ("temp", "TEMP FOLDERS · builds and dependency folders unused for {temp_hours} h, and whole repo copies (⚠)"),
     ("xcode", "XCODE · DerivedData orphaned or unused for {derived_days} days, old device symbols, "
               "unavailable simulators"),
     ("gradle", "GRADLE · versions no scanned project uses, build cache idle for {days} days"),
@@ -203,6 +229,11 @@ def fsize(p):
 
 def idle_days(ts):
     return (time.time() - ts) / DAY
+
+
+def ago(ts):
+    hours = (time.time() - ts) / 3600
+    return "less than an hour ago" if hours < 1 else f"{hours:.0f} h ago" if hours < 48 else f"{hours / 24:.0f} days ago"
 
 
 def midnight(days_back=0):
@@ -309,6 +340,16 @@ def touched_since(path, ts, skip=()):
     return r.stdout.strip() or None
 
 
+def written_since(path, ts):
+    """The first file a build wrote or copied under path after ts, or None. Folders do not count, a deletion changes
+    them too, nor do test results: opening one writes in it."""
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts))
+    newer = [a for t in WRITTEN for a in ("-o", f"-newer{t}t", stamp)][1:]
+    r = subprocess.run(["find", str(path), "-name", "*.xcresult", "-prune", "-o", "!", "-type", "d", "(", *newer, ")",
+                        "-print", "-quit"], capture_output=True, text=True, errors="replace")
+    return r.stdout.strip() or (f"(find failed: {r.stderr.strip()[-80:]})" if r.returncode else None)
+
+
 def worked_since(repo, ts):
     """The first file of a checkout that git does not ignore (tracked or untracked) modified after ts, or None:
     build output, IDE settings and other ignored files are no sign that someone worked there."""
@@ -354,7 +395,7 @@ def read_block(path):
 
 def load_config():
     """(config file, disk_cleanup block): the first config from the current folder upward that has the block,
-    else the one an earlier run found (the nightly run starts in /, where there is none)."""
+    else the one an earlier run found (the unattended run starts in /, where there is none)."""
     path, cfg = project_config.find()
     block = cfg.get("disk_cleanup")
     if path and isinstance(block, dict):
@@ -802,7 +843,7 @@ def pool_items(states, in_use, days, cwd):
         elif kept(d):
             kept_dirs.append((d, f"protected by {KEEP}"))
         elif str(d) in in_use:
-            kept_dirs.append((d, "a running process uses it, or a session claimed it"))
+            kept_dirs.append((d, in_use[str(d)]))
         elif s["blockers"]:
             kept_dirs.append((d, ", ".join(s["blockers"]) + f" · idle for {idle_days(s['last']):.0f} days"))
         elif idle_days(s["last"]) < days:
@@ -839,6 +880,13 @@ def pool_items(states, in_use, days, cwd):
     return repos, kept_dirs
 
 
+def build_item(d, outs, since, dirty, label):
+    phase = slot_phase(d)
+    waits = f" · its slot only waits (phase {phase})" if phase else ""
+    return {"cat": "checkout-build", "path": str(d), "kind": "dirs", "paths": outs, "measure": outs, "since": since,
+            "pool": True, "dirty_ok": dirty, "auto": True, "reason": f"{len(outs)} build folders · {label}{waits}"}
+
+
 def pool_builds(states, doomed, cwd, since, since_dirty, clean_label, dirty_label, busy=()):
     """Build output of pool checkouts nobody worked in after `since` (`since_dirty` for those with uncommitted
     changes; ignored files such as builds and IDE settings do not count) and not in `busy`. Only regenerable output
@@ -850,13 +898,8 @@ def pool_builds(states, doomed, cwd, since, since_dirty, clean_label, dirty_labe
     with ThreadPoolExecutor(8) as pool:
         checks = list(pool.map(lambda q: (worked_since(q[0], q[2]), build_outputs(q[0], pool_build_dirs(q[0]))),
                                quiet))
-    items = []
-    for (d, dirty, limit), (touched, outs) in zip(quiet, checks):
-        if outs and not touched:
-            items.append({"cat": "checkout-build", "path": str(d), "kind": "dirs", "paths": outs, "measure": outs,
-                          "since": limit, "pool": True, "dirty_ok": dirty, "auto": True,
-                          "reason": f"{len(outs)} build folders · {dirty_label if dirty else clean_label}"})
-    return items
+    return [build_item(d, outs, limit, dirty, dirty_label if dirty else clean_label)
+            for (d, dirty, limit), (touched, outs) in zip(quiet, checks) if outs and not touched]
 
 
 # ---------------------------------------------------------------- build output in other checkouts
@@ -1042,7 +1085,8 @@ def derived_items(derived_days, doomed=(), keep=(), doomed_why="its checkout is 
             why = f"unused for {idle_days(last):.0f} days"
         else:
             continue
-        yield dir_item("xcode", d, f"DerivedData · {why} · the next build makes it again", last_access=last)
+        yield dir_item("xcode", d, f"DerivedData · {why} · the next build makes it again", last_access=last,
+                       orphan=why == "its project is gone")
 
 
 def xcode_items(derived_days, doomed=(), keep=()):
@@ -1283,35 +1327,361 @@ def look_items(listed=()):
                                          "users still run"), "auto": False, "min": 100 << 20}
 
 
+# ---------------------------------------------------------------- builds and repo copies left in the temp folders
+
+# What each tool writes at the top of its own output folder. A tool pointed at a folder that already held something
+# else (-derivedDataPath ., --scratch-path .) mixes the two: only these entries go then. None: the whole folder goes.
+SWIFTPM_OUT = re.compile(r"checkouts|repositories|artifacts|registry|plugins|prebuilts|index-build|out|\.lock"
+                         r"|workspace-state\.json|(debug|release|plugin-tools)(\.yaml)?|(build|manifest)\.(db|pif).*"
+                         r"|[\w.]+-(apple|unknown)-[\w.-]+")
+XCODE_OUT = re.compile(r"Build|Index|SourcePackages|TextIndex|info\.plist|XCBuildData|Products|Intermediates\.noindex"
+                       r"|(ModuleCache|SDKStatCaches|SymbolCache|CompilationCache|Index)\.noindex|build\.db.*|manifest\.pif"
+                       r"|\w*PrecompiledModules|(Debug|Release)(-\w+)?|\w+\.build|out")
+GRADLE_KIDS = {"classes", "generated", "intermediates", "kotlin", "libs", "tmp", "outputs", "bin", "resources",
+               "processedResources", "cinterop", "compose", "test-results", "distributions"}
+VENV_KIDS = {"pyvenv.cfg", "bin", "lib", "lib64", "include", "share", "etc", "man", "Scripts", ".gitignore", ".lock",
+             "CACHEDIR.TAG"}
+CACHE_TAG = "Signature: 8a477f597d28d172789f06886806bc55"  # bford.info/cachedir: a cache its tool makes again
+EVIDENCE = (".log", ".patch", ".diff", ".xcresult", ".ips", ".crash", ".trace")  # stays, even in a build folder
+SOURCE_ROOT = {"settings.gradle", "settings.gradle.kts", "gradlew", "Package.swift", "package.json", "pyproject.toml",
+               "Cargo.toml", "go.mod", "pom.xml", "Gemfile", "Podfile", "Makefile"}
+CLAUDE_TMP = re.compile(r"claude(-\d+)?")
+PULL_REQUEST_OR_TICKET = re.compile(r"(?i)(?<![a-z0-9])(pr[-_]?\d+|[a-z]{2,10}-\d{2,}|[a-z]{2,10}\d{3,})(?![a-z0-9])")
+
+
+def temp_roots():
+    """The folders searched: the user's temp dir, /tmp and the config's "temp_roots"."""
+    more = CFG.get("temp_roots")
+    found = []
+    for r in [user_temp(), TMP_DIR, *(expand(m) for m in (more if isinstance(more, list) else []) if isinstance(m, str))]:
+        r = Path(os.path.realpath(r)) if r else None
+        if r and r.is_dir() and not (r == Path(r.anchor) or inside(HOME, [r]) or inside(r, PRIVATE) or r in found):
+            found.append(r)
+    return found
+
+
+def temp_owner(p):
+    """(folder, words) that say who left p in a temp folder, as far as the path tells: the Claude session its folder is
+    of, or the first folder below the temp dir, with the pull request or ticket it names."""
+    root = max((r for r in temp_roots() if inside(p, [r])), key=lambda r: len(r.parts))
+    parts = Path(p).relative_to(root).parts
+    top = 1
+    if CLAUDE_TMP.fullmatch(parts[0]) and len(parts) > 1:
+        top = 3 if len(parts) > 2 and (parts[1] == "s" or parts[1].startswith("-")) else 2
+    who = f"Claude session {parts[2]}" if top == 3 else parts[top - 1] + (" (a Claude session's command)" if top == 2 else "")
+    named = PULL_REQUEST_OR_TICKET.search("/".join(parts[top:]))
+    return root.joinpath(*parts[:top]), who + (f", {named.group(1)}" if named else "")
+
+
+def build_kind(d, kids, beside):
+    """What regenerable folder d is, or None: judged by what a tool wrote in it (`kids`) and the project it sits in
+    (`beside`), never by its name alone."""
+    name = os.path.basename(d)
+    if name == "node_modules":
+        return name if "package.json" in beside or kids & {".package-lock.json", ".yarn-integrity", ".modules.yaml"} else None
+    if "workspace-state.json" in kids and kids & {"checkouts", "repositories", "artifacts"}:
+        return "SwiftPM"
+    if ("Build" in kids and kids & {"info.plist", "ModuleCache.noindex", "SourcePackages", "Index.noindex"}
+            or kids & {"XCBuildData", "manifest.pif", "build.db"} and kids & {"Products", "Intermediates.noindex", "out"}):
+        return "Xcode build"
+    if name == "build" and beside & {"build.gradle", "build.gradle.kts"} and kids & GRADLE_KIDS:
+        return "Gradle build"
+    if name == "Pods" and "Manifest.lock" in kids and "Podfile" in beside:
+        return "Pods"
+    if "pyvenv.cfg" in kids and kids <= VENV_KIDS:
+        return "Python venv"
+    if "CACHEDIR.TAG" in kids:
+        try:
+            with open(os.path.join(d, "CACHEDIR.TAG"), errors="replace") as f:
+                return "tool cache" if f.read(len(CACHE_TAG)) == CACHE_TAG else None
+        except OSError:
+            return None
+    return None
+
+
+def own(p):
+    """Whether p is this user's: /tmp is everyone's. False when it is gone, as temp folders are at any moment."""
+    try:
+        return os.lstat(p).st_uid == os.getuid()
+    except OSError:
+        return False
+
+
+def names_in(d):
+    return {e.name for e in entries(d)}
+
+
+def build_parts(d, kind, kids):
+    """The paths that go of a regenerable folder: itself, or its own entries when it also holds something else. Xcode's
+    Logs, the test results in them included, always stay."""
+    known = {"SwiftPM": SWIFTPM_OUT, "Xcode build": XCODE_OUT}.get(kind)
+    go = sorted(k for k in kids if not (known and not known.fullmatch(k) or k.endswith(EVIDENCE) and kind != "node_modules"))
+    return [str(d)] if len(go) == len(kids) else [os.path.join(str(d), k) for k in go]
+
+
+def temp_part(q):
+    """Whether q still is, or is an entry of, a regenerable folder: what the fence asks of each path."""
+    q = Path(q)
+    for d in (q, q.parent):
+        kids = names_in(d)
+        kind = build_kind(str(d), kids, names_in(d.parent))
+        if kind and str(q) in build_parts(d, kind, kids):
+            return True
+    return False
+
+
+def is_copy(kids):
+    """A folder that is a repo: with its .git, or the sources alone as rsync or git archive leave them."""
+    return ".git" in kids or bool(kids & {".gitignore", ".gitattributes", SOURCE_MARKER} and kids & SOURCE_ROOT)
+
+
+def walk_temp(top):
+    """(builds as (folder, kind, entries, repo copy it is in), repo copies) under folder top; nothing behind a symlink
+    and nothing inside a build, a bundle or a test result."""
+    builds, copies, stack = [], [], [(top, set(), None)]  # not listed: a temp dir holds tens of thousands of names
+    while stack:
+        d, beside, copy = stack.pop()
+        try:
+            listing = list(os.scandir(d))
+        except OSError:
+            continue
+        kids = {e.name for e in listing}
+        kind = build_kind(d, kids, beside)
+        if kind:
+            builds.append((d, kind, kids, copy))
+            continue
+        if copy is None and is_copy(kids):
+            copy = d
+            copies.append(d)
+        stack += [(e.path, kids, copy) for e in listing
+                  if e.name != ".git" and not e.name.endswith((*BUNDLES, ".xcresult"))
+                  and e.is_dir(follow_symlinks=False) and not inside(e.path, PRIVATE)]
+    return builds, copies
+
+
+def temp_tops():
+    """The folders to walk, only this user's: those right below each root, and one by one the sessions' in Claude's."""
+    found, roots = [], temp_roots()
+    for root in roots:
+        level = [Path(e.path) for e in entries(root) if e.is_dir(follow_symlinks=False)]
+        for d in level:
+            subs = subdirs(d) if CLAUDE_TMP.fullmatch(d.name) else [d]
+            found += [x for s in subs for x in (subdirs(s) if s != d and (s.name == "s" or s.name.startswith("-")) else [s])]
+    # Apple's own, and the compiler's macro sources: no build there
+    return [str(d) for d in found if d not in roots and not d.name.startswith(("com.apple.", "swift-generated-sources"))
+            and own(d) and not kept(d)]
+
+
+def folder_facts(p, skip=()):
+    """(bytes, when a file in it was last written, a result or a KEEP file in it) of folder p, `skip` left out, in one
+    pass. The folders' own times are left out: deleting a build in a copy changes them. Time now when it cannot be read:
+    treat as in use."""
+    print_times = ["stat", "-f", "%m %c %b"] if sys.platform == "darwin" else ["stat", "-c", "%Y %Z %b"]
+    prune = [a for q in skip for a in ("-path", str(q), "-prune", "-o")]
+    try:
+        r = subprocess.run(["find", str(p), *prune, "(", "-name", "*.xcresult", "-o", "-name", KEEP, ")", "-prune", "-print",
+                            "-o", "!", "-type", "d", "-exec", *print_times, "{}", "+"], capture_output=True, text=True, errors="replace", timeout=900)
+    except (OSError, subprocess.TimeoutExpired):
+        return 0, time.time(), None
+    size, last, found = 0, 0, None
+    for ln in r.stdout.splitlines():
+        if ln.startswith("/"):
+            found = found or ln
+            continue
+        try:
+            m, c, blocks = map(int, ln.split())
+        except ValueError:
+            continue
+        size, last = size + blocks * 512, max(last, m, c if "c" in WRITTEN else 0)
+    return size, last or time.time(), found
+
+
+def edited(d, skip=()):
+    """What deleting a copy with no .git would lose, as far as dates tell: the files written after the copy was made.
+    Copies keep the dates of the original, so with many of them the dates tell nothing."""
+    prune = [a for q in skip for a in ("-path", q, "-prune", "-o")]
+    prune += [a for n in sorted(BUILD_DIRS | {".build"}) for a in ("-name", n, "-prune", "-o")]
+    try:
+        r = subprocess.run(["find", str(d), *prune, "-type", "f", "-newermB", str(d), "-print"], capture_output=True,
+                           text=True, errors="replace", timeout=300)
+    except (OSError, subprocess.TimeoutExpired):
+        r = None
+    files = sorted(os.path.relpath(f, d) for f in r.stdout.splitlines()) if r and not r.returncode else None
+    if files is None or len(files) > 50:
+        return "it has no .git, and nothing tells which files were changed after the copy"
+    if not files:
+        return "it has no .git, but no file in it was written after the copy"
+    return (f"it has no .git, and it would lose {len(files)} files written after the copy: " + ", ".join(files[:3])
+            + (" …" if len(files) > 3 else ""))
+
+
+def copy_loss(d, skip=()):
+    """What deleting the repo copy d would lose, in words; `skip`: the builds in it that have a row of their own."""
+    if not (d / ".git").exists():
+        return edited(d, skip)
+    gitdir = git(d, "rev-parse", "--absolute-git-dir")
+    s = repo_state(d) if gitdir else None
+    if s is None:
+        return "git does not answer there: nothing tells what is saved elsewhere"
+    lost = [b for b in s["blockers"] if not b.startswith("remote on this disk")]
+    lost += [f"the worktree {short(w)} depends on it" for w in s["linked"][:3]]
+    extras = ignored_extras(d)
+    if extras:
+        lost.append("ignored files no build brings back: " + ", ".join(extras[:4]) + (" …" if len(extras) > 4 else ""))
+    if s["worktree"] and not own_worktree(d, gitdir):
+        lost.append("its .git is another checkout's")
+    return "it would lose: " + ", ".join(lost) if lost else "git has everything elsewhere"
+
+
+def own_worktree(d, gitdir):
+    """Whether linked worktree d is the one its gitdir belongs to: a plain copy of a worktree points at the original."""
+    try:
+        return os.path.realpath((Path(gitdir) / "gitdir").read_text().strip()) == os.path.realpath(d / ".git")
+    except OSError:
+        return False
+
+
+def tracked_in(copy, paths):
+    """The ones of `paths` in a repo copy that hold a file git tracks; all of them when git cannot tell."""
+    if not copy or not os.path.lexists(os.path.join(copy, ".git")):
+        return set()
+    out = git(copy, "ls-files", "-z", "--", *(os.path.relpath(p, copy) for p in paths))
+    if out is None:
+        return set(paths)
+    return {p for p in paths if any(inside(os.path.join(copy, f), [p]) for f in out.split("\0") if f)}
+
+
+def temp_items(hours, cwd="/"):
+    """(rows, note on what is not offered) for the temp folders: per folder below them, the builds and dependency folders
+    where no file was written for `hours` and that no process uses, and by number only each repo copy, with what would
+    be lost. Sources, logs, patches and test results are never in a row of builds."""
+    cutoff = time.time() - hours * 3600
+    with ThreadPoolExecutor(8) as pool:
+        walks = list(pool.map(walk_temp, temp_tops()))
+        copies = [Path(c) for _, found in walks for c in found]
+        builds = [(d, kind, copy, build_parts(d, kind, kids)) for found, _ in walks for d, kind, kids, copy in found
+                  if plain(d) and not kept(d) and not inside(cwd, [d])]
+        blob = processes()
+        if blob is None:
+            blob = ""
+            print("· running processes not readable here: clean checks them before each delete", file=sys.stderr)
+
+        def idle(paths, skip=lambda q: ()):
+            """{path: its folder_facts} for the ones nothing uses and no file was written in; how many are not."""
+            paths = [str(p) for p in paths]
+            busy = {q for q in paths if used_by(q, blob)}
+            fresh = {q for q, t in zip(paths, pool.map(lambda q: q not in busy and written_since(q, cutoff), paths)) if t}
+            rest = [q for q in paths if q not in busy | fresh]
+            facts = dict(zip(rest, pool.map(lambda q: folder_facts(q, skip(q)), rest)))
+            return {q: f for q, f in facts.items() if f[1] <= cutoff}, len(busy), len(fresh)
+
+        facts, busy, fresh = idle(q for *_, parts in builds for q in parts)
+        groups = {}
+        for d, kind, copy, parts in builds:
+            tracked_here = tracked_in(copy, parts)
+            for q in parts:
+                if q in facts and q not in tracked_here and not facts[q][2]:
+                    group = groups.setdefault(str(temp_owner(q)[0]), ([], {}))
+                    group[0].append(q)
+                    group[1][kind] = None
+        items = []
+        for owner, (go, kinds) in groups.items():
+            worker = hold(owner, blob, ())
+            items.append({"cat": "temp", "path": os.path.commonpath(go), "kind": "dirs", "paths": go, "hours": hours,
+                          "measure": [], "size": sum(facts[q][0] for q in go), "auto": not worker,
+                          "reason": f"{', '.join(kinds)} · {len(go)} folders · left by {temp_owner(go[0])[1]} · last used "
+                                    + ago(max(facts[q][1] for q in go))
+                                    + (f" · ⚠ only by number: {worker}, somewhere in {short(owner)}" if worker else "")})
+        apart = [q for i in items for q in i["paths"]]
+        found, _, _ = idle((c for c in copies if plain(c) and not kept(c) and not inside(cwd, [c])),
+                           lambda c: [q for q in apart if inside(q, [c])])
+        found = {c: f for c, f in found.items() if f[0] >= MIN_SIZE}
+        for c, loss in zip(found, pool.map(lambda c: copy_loss(Path(c), [q for q in apart if inside(q, [c])]), found)):
+            items.append({"cat": "temp", "path": c, "kind": "dir", "copy": True, "size": found[c][0], "hours": hours,
+                          "measure": [], "auto": False, "loss": loss, "apart": [q for q in apart if inside(q, [c])],
+                          "reason": f"⚠ only by number: a whole copy of a repo, {loss} · left by {temp_owner(c)[1]} · "
+                                    f"last used {ago(found[c][1])}"})
+    skipped = [f"{n} {what}" for n, what in ((fresh, f"written in the last {hours} h"), (busy, "in use")) if n]
+    return items, f"build folders not offered: {', '.join(skipped)}" if skipped else ""
+
+
 # ---------------------------------------------------------------- running processes and claims
 
 _PROCESSES = None
+CALLERS = set()  # pids whose hold on or claim of a checkout does not count: build-output's own callers
+CWD_ONLY = "(server's cwd)"  # marks the line of a server that is in a folder only because it was started there
+
+
+def process_lines(files, ps):
+    """The open paths and the command lines of the running processes, one per line with the command that has them, from
+    the output of `lsof -Fpcfn` and `ps -o pid=,ppid=,uid=,command=`. None when lsof saw too little to tell: fewer than
+    half of this user's processes (a sandbox hides the others without an error)."""
+    table = {}
+    for ln in ps.splitlines():
+        row = ln.split(None, 3)
+        if len(row) == 4 and row[0].isdigit():
+            table[row[0]] = row[1:]
+    lines, seen, pid, command, fd = [], set(), "", "", ""
+    for ln in files.splitlines():
+        kind, value = ln[:1], ln[1:]
+        if kind == "p":
+            pid = value
+            seen.add(pid)
+        elif kind == "c":
+            command = value
+        elif kind == "f":
+            fd = value
+        elif kind == "n" and value.startswith("/") and command not in SPOTLIGHT and pid not in CALLERS:
+            parent, _, args = table.get(pid, ("", "", ""))
+            # adb's server outlives the script that started it and keeps its cwd: nobody works there through it. Its
+            # client commands (logcat, install) are someone's test and count.
+            idle = (fd == "cwd" and parent == "1" and os.path.basename(args.split(" ")[0]) == "adb"
+                    and " fork-server server" in args)
+            lines.append(f"{CWD_ONLY if idle else ''}{command}[{pid}] {value}")
+    mine = {p for p, row in table.items() if row[1] == str(os.getuid())}
+    if not mine or 2 * len(mine & seen) < len(mine):
+        return None
+    return "\n".join(lines + [f"{os.path.basename(args.split(' ')[0])}[{p}] {args}" for p, (_, _, args) in table.items()
+                              if p not in CALLERS])
 
 
 def processes(fresh=False):
     """Every path a running process has open (cwd included) and every command line; None when lsof or ps cannot
-    run (the Claude Code sandbox refuses ps). Kept for 20 s unless `fresh`: one lsof over the system takes a second
-    or two."""
+    run (the Claude Code sandbox refuses ps). Kept for 20 s unless `fresh`: lsof takes half a second or more."""
     global _PROCESSES
     if _PROCESSES and time.time() - _PROCESSES[0] < 20 and not fresh:
         return _PROCESSES[1]
     try:
-        files = subprocess.run(["lsof", "-w", "-Fcn"], capture_output=True, text=True, errors="replace",
-                               timeout=120).stdout
-        ps = subprocess.run(["ps", "-axww", "-o", "command="], capture_output=True, text=True, errors="replace",
-                            timeout=60)
+        # -nP: without it lsof looks up the name of every network address, ten seconds of it
+        # and in launchd's C locale it escapes accented letters, so their paths would match nothing
+        files = subprocess.run(["lsof", "-nP", "-w", "-Fpcfn"], capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", env={**os.environ, "LC_ALL": "en_US.UTF-8"}, timeout=120).stdout
+        ps = subprocess.run(["ps", "-axww", "-o", "pid=,ppid=,uid=,command="], capture_output=True, text=True,
+                            errors="replace", timeout=60)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    if ps.returncode or not ps.stdout:
+    blob = process_lines(files, ps.stdout) if not ps.returncode else None
+    if blob is None:
         return None
-    paths, command = [], ""
-    for ln in files.splitlines():
-        if ln.startswith("c"):
-            command = ln[1:]
-        elif ln.startswith("n/") and command not in SPOTLIGHT:
-            paths.append(ln[1:])
-    _PROCESSES = (time.time(), "\n".join(paths + ps.stdout.splitlines()))
-    return _PROCESSES[1]
+    _PROCESSES = (time.time(), blob)
+    return blob
+
+
+def used_by(d, blob, builds=False):
+    """The first line of `blob` that shows folder d in use, or None. With `builds`, when only d's build folders are to
+    go, a server's cwd in d counts only inside one of them."""
+    # /private/tmp and /private/var are also written /tmp and /var; the end of the name ends the match, whatever
+    # follows (a quote, a colon), but app-1 is not app-10
+    path = re.sub(r"^/private(?=/(?:tmp|var)/)", "", str(d))
+    names = pool_build_dirs(d) if builds else ()
+    for m in re.finditer(re.escape(path) + r"(?![\w.@+-])", blob):
+        start = blob.rfind("\n", 0, m.start()) + 1
+        end = blob.find("\n", m.end())
+        line = blob[start:end if end >= 0 else len(blob)]
+        if builds and line.startswith(CWD_ONLY) and not any(p in names for p in blob[m.end():start + len(line)].split(os.sep)):
+            continue
+        return line
+    return None
 
 
 def alive(pid):
@@ -1324,45 +1694,210 @@ def alive(pid):
     return True
 
 
-def slot_claims(root, spec):
-    """The folders under root that the entries of a slots file name, for a pool whose "claims" is {"file", "entries",
-    "folder", "repos"}: each entry of the object at the dotted path `entries` reserves `folder` filled in with its key
-    as {id} and, for each name in its list `repos`, as {repo}. An entry that is listed is a live one. None when the
-    file is there but its shape or content is not what the spec says: which folders it reserves is then unknown."""
+def slots_in(spec):
+    """[(key, entry)] of the slots file of a pool whose "claims" is {"file", "entries", "folder", "repos"}: the object at
+    the dotted path `entries`, where an entry that is listed is a live one. None when the file is there but its shape or
+    content is not what the spec says."""
     try:
         node = json.loads(expand(spec["file"]).read_text())
-        template, repos_key = str(spec["folder"]), spec.get("repos")
     except FileNotFoundError:
-        return set()
+        return []
     except (OSError, ValueError, KeyError, TypeError):
         return None
     for part in [p for p in str(spec.get("entries", "")).split(".") if p]:
         node = node.get(part) if isinstance(node, dict) else None
-    if not isinstance(node, dict):
+    if not isinstance(node, dict) or not all(isinstance(e, dict) for e in node.values()):
         return None
-    live = set()
-    for key, entry in node.items():
-        names = entry.get(repos_key) if isinstance(entry, dict) and repos_key else [""]
-        if not isinstance(entry, dict) or not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+    return list(node.items())
+
+
+def slot_entries(root, spec, slots):
+    """(folder under root, its entry) for each folder that the entries of a slots file name: each one reserves `folder`
+    filled in with its key as {id} and, for each name in its list `repos`, as {repo}. None when which folders they
+    reserve is unknown."""
+    if slots is None or (slots and "folder" not in spec):
+        return None
+    repos_key, found = spec.get("repos"), []
+    for key, entry in slots:
+        names = entry.get(repos_key) if repos_key else [""]
+        if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
             return None
         for name in names:
             try:
-                folder = template.format(id=key, repo=name)
+                folder = str(spec["folder"]).format(id=key, repo=name)
             except (KeyError, IndexError, ValueError):
                 return None
             if folder not in ("", ".", "..") and os.sep not in folder:
-                live.add(str(root / folder))
-    return live
+                found.append((str(root / folder), entry))
+    return found
 
 
-def claimed():
-    """Checkouts a live claim in a pool's claims reserves: a session works there. None when a claims file is
-    there but cannot be read: which checkouts it reserves is then unknown."""
-    live = set()
+def session_conf(spec):
+    """(field, folders) of the spec's "sessions", or None when it is not what it should be."""
+    conf = spec["sessions"] if isinstance(spec["sessions"], dict) else {}
+    field, folders = conf.get("field"), conf.get("folders")
+    good = isinstance(field, str) and isinstance(folders, list) and folders and all(isinstance(f, str) for f in folders)
+    return (field, folders) if good else None
+
+
+def open_sessions(folders):
+    """[(session id, pid, its start)] of the agent sessions that are open: each one keeps a *.json file with its "pid",
+    "procStart" and "sessionId" in one of `folders`, and its process runs. A folder that does not exist counts for
+    nothing; None when a folder or a file cannot be read or looks different: which sessions are open is then unknown."""
+    found = []
+    for folder in map(expand, folders):
+        try:
+            files = [folder / n for n in os.listdir(folder) if n.endswith(".json")]
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return None
+        for f in files:
+            try:
+                s = json.loads(f.read_text())
+            except FileNotFoundError:  # that session just ended
+                continue
+            except (OSError, ValueError):
+                return None
+            pid, sid, start = map(s.get, ("pid", "sessionId", "procStart")) if isinstance(s, dict) else (None,) * 3
+            if type(pid) is not int or pid < 1 or not isinstance(sid, str) or not isinstance(start, (str, type(None))):
+                return None
+            if alive(pid):
+                found.append((sid, pid, start and " ".join(start.split())))
+    return found
+
+
+def process_start(pid):
+    """When process pid started, written like a session file's "procStart", or None when ps does not say."""
+    try:
+        said = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=20,
+                              env={**os.environ, "TZ": "UTC", "LC_ALL": "C"}).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return " ".join(said.split()) or None
+
+
+def read_tabs():
+    """{slots file: {session id: [pid, its start]}}: the process each session a slot names was last seen in. A tab whose
+    conversation is cleared stays the same process and shows a new session id: only this tells it is still open. None
+    when the file is there but broken."""
+    try:
+        tabs = json.loads(TABS.read_text())
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        return None
+
+    def good(seen):
+        return isinstance(seen, dict) and all(
+            isinstance(r, list) and len(r) == 2 and type(r[0]) is int and r[0] > 0 and isinstance(r[1], (str, type(None)))
+            for r in seen.values())
+    return tabs if isinstance(tabs, dict) and all(map(good, tabs.values())) else None
+
+
+def open_tabs(seen, named, live):
+    """`seen` brought up to date: {session id: [pid, its start]} for each session in `named`, the ones the slots name,
+    that is `live` or was seen in a process that still runs. One that now shows the session of another slot has moved on
+    to that slot, and holds this one no more."""
+    def still(sid, pid, start):
+        shows = {s for s, *at in live if at == [pid, start]}
+        if shows:
+            return sid in shows or not shows & named
+        return alive(pid) and (start is None or process_start(pid) in (None, start))
+    return {**{sid: at for sid, at in seen.items() if sid in named and still(sid, *at)},
+            **{sid: at for sid, *at in live if sid in named}}
+
+
+def session_ids(slots, field):
+    return {e[field] for _, e in slots if isinstance(e.get(field), str)}
+
+
+def remember_tabs(write=True):
+    """Bring the memory of the tabs up to date before anything is decided. A broken one is written again, and in this run
+    every slot that waits keeps its build: the line that says so, or None."""
+    global TABS_LOST
+    known = read_tabs()
+    TABS_LOST, tabs = known is None, dict(known or {})
+    for spec in [p["claims"] for p in CFG.get("pools", []) if isinstance(p.get("claims"), dict)]:
+        conf, slots = session_conf(spec) if "sessions" in spec else None, slots_in(spec)
+        live = open_sessions(conf[1]) if conf and slots else None
+        if live is not None:
+            file = str(expand(spec["file"]))
+            tabs[file] = open_tabs(tabs.get(file, {}), session_ids(slots, conf[0]), live)
+    if write and tabs != known:
+        fresh = TABS.with_suffix(".new")
+        try:
+            TABS.parent.mkdir(parents=True, exist_ok=True)
+            fresh.write_text(json.dumps(tabs))
+            os.replace(fresh, TABS)
+        except OSError as e:
+            return f"cannot write {short(TABS)} ({e.strerror}): a tab cleared from now on is not known as open"
+    return (f"{short(TABS)}, which tells the tabs still open, was broken: this run keeps the build of every slot that "
+            "waits and names a session") if TABS_LOST else None
+
+
+def session_check(spec, slots):
+    """entry -> why its session still reserves a slot that only waits, or None, as the spec's "sessions" says."""
+    unsure = "cannot tell whether its session is open"
+    if "sessions" not in spec:
+        return lambda entry: None
+    conf = session_conf(spec)
+    if not conf:
+        return lambda entry: unsure
+    live, known = open_sessions(conf[1]), read_tabs()
+    lost = TABS_LOST or known is None
+    seen = (known or {}).get(str(expand(spec["file"])), {})
+    tabs = {} if live is None else open_tabs(seen, session_ids(slots, conf[0]), live)
+
+    def why(entry):
+        sid = entry.get(conf[0])
+        if sid is None:
+            return None
+        if live is None or not isinstance(sid, str):
+            return unsure
+        return ("its session is open" if any(sid == s for s, *_ in live) else "its tab is still open" if sid in tabs else
+                "cannot tell whether its tab is still open" if lost else None)
+    return why
+
+
+def slot_claims(root, spec, builds=False):
+    """{folder: why} for the ones a slots file reserves, or None when it cannot tell. With `builds` the ones of an entry
+    in one of the spec's "waiting_phases" are left out, unless its session or its tab is open: that slot only waits, and
+    its build output may go."""
+    slots = slots_in(spec)
+    found = slot_entries(root, spec, slots)
+    if found is None:
+        return None
+    waiting = spec.get("waiting_phases") if builds else None
+    if not isinstance(waiting, list) or not all(isinstance(w, str) for w in waiting):
+        waiting = []
+    session, reserved = session_check(spec, slots) if waiting else None, {}
+    for folder, entry in found:
+        phase = entry.get("phase")
+        why = session(entry) if phase in waiting else "a session claimed it"
+        if why:
+            reserved[folder] = why + (f" (phase {phase})" if phase else "")
+    return reserved
+
+
+def slot_phase(d):
+    """The phase of the slot that reserves folder d, or None."""
+    for pool in CFG.get("pools", []):
+        if isinstance(pool.get("claims"), dict):
+            for folder, entry in slot_entries(expand(pool["root"]), pool["claims"], slots_in(pool["claims"])) or []:
+                if folder == str(d):
+                    return entry.get("phase")
+    return None
+
+
+def claimed(builds=False):
+    """{checkout: why} for the ones a live claim in a pool's claims reserves: a session works there. None when a claims
+    file is there but cannot be read: which checkouts it reserves is then unknown. `builds`: see slot_claims."""
+    live = {}
     for pool in CFG.get("pools", []):
         spec, root = pool.get("claims"), expand(pool["root"])
         if isinstance(spec, dict):
-            reserved = slot_claims(root, spec)
+            reserved = slot_claims(root, spec, builds)
             if reserved is None:
                 return None
             live |= reserved
@@ -1378,25 +1913,36 @@ def claimed():
             return None
         if not isinstance(data, dict):
             return None
-        live |= {p for p, c in data.items() if isinstance(c, dict) and alive(c.get("pid"))}
+        live |= {p: "a session claimed it" for p, c in data.items()
+                 if isinstance(c, dict) and alive(c.get("pid")) and str(c.get("pid")) not in CALLERS}
     return live
 
 
-def held(dirs, fresh=False):
-    """The folders a running process holds (an open file, its cwd, or its command line: a build, a daemon, an agent
-    started inside) or a live claim reserves; None when the processes or a claims file cannot be read."""
-    blob, live = processes(fresh), claimed()
+def hold(d, blob, live, builds=False):
+    """Why folder d is taken, given the processes and the claimed folders, or None."""
+    if str(d) in live:
+        return live[str(d)]
+    line = used_by(d, blob, builds)
+    who = re.match(r"(?:\(.*?\))?(.*?\[\d+\]) ", line + " ") if line else None
+    return "a running process uses it" + (f" ({who.group(1)})" if who else "") if line else None
+
+
+def held(dirs, fresh=False, builds=False):
+    """{folder: why} for the ones a running process holds (an open file, its cwd, or its command line: a build, a
+    daemon, an agent started inside) or a live claim reserves; None when the processes or a claims file cannot be read.
+    `builds`: only their build output is to go, so a slot that waits and a server's cwd do not count."""
+    blob, live = processes(fresh), claimed(builds)
     if blob is None or live is None:
         return None
-    return {str(d) for d in dirs if str(d) in live or re.search(re.escape(str(d)) + r"(?=/|\s|$)", blob)}
+    return {str(d): why for d in dirs for why in [hold(d, blob, live, builds)] if why}
 
 
-def busy_now(p, fresh=False):
-    h = held([p], fresh)
+def busy_now(p, fresh=False, builds=False):
+    h = held([p], fresh, builds)
     if h is None:
         return ("cannot read the running processes (run it outside the sandbox)" if processes() is None
                 else "cannot read a pool's claims file")
-    return "a running process uses it, or a session claimed it" if h else None
+    return h.get(str(p))
 
 
 # ---------------------------------------------------------------- scan
@@ -1407,18 +1953,29 @@ def local_snapshots():
     return sum(1 for ln in (out or "").splitlines() if "com.apple.TimeMachine" in ln)
 
 
-def last_run(state=STATE):
+def read_run(state):
     try:
         s = json.loads(state.read_text())
     except (OSError, ValueError):
-        return "never"
-    return f"{idle_days(s['at']):.0f} days ago (freed {human(s['freed'])})"
+        return {}
+    return s if isinstance(s, dict) else {}
 
 
-def record_run(state, freed):
+def last_run():
+    s = read_run(STATE)
+    return f"{ago(s['at'])} (freed {human(s['freed'])})" if s else "never"
+
+
+def last_unattended():
+    s = read_run(NIGHTLY)
+    today = sum(freed for at, freed in s.get("runs", [[s["at"], s["freed"]]]) if idle_days(at) < 1) if s else 0
+    return f"{ago(s['at'])} (freed {human(today)} in the last 24 h)" if s else "never"
+
+
+def record_run(state, freed, **more):
     try:
         state.parent.mkdir(parents=True, exist_ok=True)
-        state.write_text(json.dumps({"at": time.time(), "freed": freed}))
+        state.write_text(json.dumps({"at": time.time(), "freed": freed, **more}))
     except OSError:
         pass
 
@@ -1441,27 +1998,29 @@ def save_plan(path, items, args):
 def scan(args):
     roots = scan_roots(args.roots)
     cwd = os.path.realpath(os.getcwd())
+    side = ThreadPoolExecutor(1)  # the walk of the temp folders is long: it goes on next to everything else
+    left_in_temp = side.submit(temp_items, args.temp_hours, cwd)
     step("recordings")
     recordings, protected = recording_items(args)
 
     pool_dirs = pool_checkouts()
-    states, in_use, repos, kept_dirs = {}, set(), [], []
+    states, in_use, waiting, repos, kept_dirs = {}, {}, {}, [], []
     if pool_dirs:
         step("pool checkouts")
         with ThreadPoolExecutor(8) as pool:
             states = dict(zip(pool_dirs, pool.map(repo_state, pool_dirs)))
-        in_use = held(pool_dirs)
-        if in_use is None:
+        in_use, waiting = held(pool_dirs), held(pool_dirs, builds=True)
+        if in_use is None or waiting is None:
             print("· running processes or a claims file not readable here: clean checks them before each delete",
                   file=sys.stderr)
-            in_use = set()
+            in_use, waiting = {}, {}
         repos, kept_dirs = pool_items(states, in_use, args.pool_days, cwd)
     # only what --all-safe really deletes: a ⚠ checkout stays, so its build output is still offered
     doomed = [r["path"] for r in repos if r["auto"]]
     when = "today" if args.checkout_days == 1 else f"for {args.checkout_days} days"
     builds = pool_builds(states, doomed, cwd, midnight(args.checkout_days - 1), midnight(args.dirty_checkout_days - 1),
                          f"clean, not touched {when}",
-                         f"uncommitted changes (they stay), not touched for {args.dirty_checkout_days} days", in_use)
+                         f"uncommitted changes (they stay), not touched for {args.dirty_checkout_days} days", waiting)
 
     step("git checkouts under " + ", ".join(short(r) for r in roots))
     in_pool = {str(d) for d in pool_dirs}
@@ -1481,6 +2040,10 @@ def scan(args):
     items += [*xcode_items(args.derived_days, doomed, in_use), *gradle_items(gradle_from, args.days),
               *signed_app_items(doomed, args.days, pool_dirs), *db_copies(), *package_items(),
               *cache_items(args.cache_hours), *ide_items(args.days), *look_items({r["path"] for r in recordings})]
+    step("temp folders")
+    in_temp, temp_note = left_in_temp.result()
+    side.shutdown()
+    items += in_temp
     step("measuring (a minute or two)")
     items = number(items)
     nongit = [d for d, s in states.items() if s is None]
@@ -1489,7 +2052,7 @@ def scan(args):
     save_plan(args.plan, items, args)
 
     total, free = disk()
-    nightly_note = f" · last nightly: {last_run(NIGHTLY)}" if NIGHTLY.is_file() else ""
+    nightly_note = f" · last unattended run: {last_unattended()}" if NIGHTLY.is_file() else ""
     print(f"disk-cleanup · {time.strftime('%Y-%m-%d')} · {human(free)} free of {human(total)}"
           f" · last cleanup: {last_run()}{nightly_note}")
     if CONFIG_PATH:
@@ -1498,8 +2061,8 @@ def scan(args):
     if snaps:
         print(f"⚠ {snaps} Time Machine local snapshots: deleted files free their space only when those expire")
     print(f"{len(checkouts)} checkouts scanned, {active} in use (touched in the last {args.days} days) left alone")
-    configured = {"checkouts": bool(pool_dirs), "sources": False, "devices": bool(signed_apps_root() or db_copy_dirs()),
-                  "ide": False}
+    configured = {"checkouts": bool(pool_dirs), "sources": False, "temp": bool(temp_note), "ide": False,
+                  "devices": bool(signed_apps_root() or db_copy_dirs())}
     for cat, title in SECTIONS:
         rows = [i for i in items if i["cat"] == cat]
         if not configured.get(cat, True) and not rows:
@@ -1507,6 +2070,10 @@ def scan(args):
         print(f"\n{title.format(**vars(args), when=when)} — {len(rows)} items, {human(sum(i['size'] for i in rows))}")
         for i in rows:
             print(f"  [{i['id']:>3}] {human(i['size']):>9}  {short(i['path'])} — {i['reason']}")
+        if cat == "temp" and rows:
+            print("  builds and repo copies do not belong in a temp folder: each row says who left it there")
+        if cat == "temp" and temp_note:
+            print(f"  {temp_note}")
         if cat == "recordings" and protected:
             print(f"  protected by {KEEP} ({len(protected)}): " + ", ".join(short(f) for f in protected[:3])
                   + (f" (+{len(protected) - 3})" if len(protected) > 3 else ""))
@@ -1538,6 +2105,10 @@ def fenced(item):
     if cat == "recordings" and user_temp() and parent == user_temp():
         return (kind == "file" and bool(KAP_RAW.match(path.name))
                 or kind == "dir" and bool(KAP_DIR.match(path.name)) and bool(kap_export_files(path)))
+    if cat == "temp":
+        ok = strictly_inside(p, temp_roots()) and not inside(p, PRIVATE) and own(p)
+        return ok and (kind == "dir" and is_copy(names_in(p)) if item.get("copy") else
+                       kind == "dirs" and bool(item["paths"]) and all(inside(q, [p]) and temp_part(q) for q in item["paths"]))
     if not strictly_inside(p, [HOME]) or inside(p, PRIVATE):
         return False
     if cat == "recordings":
@@ -1576,11 +2147,13 @@ def fenced(item):
 
 def recheck(item):
     """Why this item must not be deleted now, or None."""
+    p = Path(item["path"])
+    if item["cat"] == "temp" and not os.path.lexists(p):
+        return "gone already"
     if not fenced(item):
         return "outside its category's fence"
     if item["kind"] == "cmd":
         return None if shutil.which(COMMANDS[item["tool"]][0]) else "command not found"
-    p = Path(item["path"])
     if not os.path.lexists(p):
         return "gone already"
     if not plain(p):
@@ -1604,15 +2177,24 @@ def recheck(item):
             return "the folder this session runs in"
         t = touched_since(p, time.time() - item["days"] * DAY)
         return f"touched recently ({short(t)})" if t else busy_now(p, fresh=True)
+    if item["cat"] == "temp":
+        return recheck_temp(item, p)
     if item["cat"] == "ide":
         if not ide_stale(p.name, installed_ides()):
             return "its version is installed, or no install of that product is found"
         t = touched_since(p, time.time() - item["days"] * DAY)
         return f"touched recently ({short(t)})" if t else busy_now(p, fresh=True)
-    if "last_access" in item and derived_info(p)[1] > item["last_access"] + 1:
-        return "used by Xcode after the scan"
+    if "last_access" in item:
+        ws, last = derived_info(p)
+        if last > item["last_access"] + 1:
+            return "used by Xcode after the scan"
+        if item.get("orphan") and Path(ws).exists():
+            return "its project is back"
+        t = written_since(p, item["since"]) if "since" in item else None
+        if t:
+            return f"written {ago(max(mtime(t), item['since']))} ({short(t)})"
     if item["cat"] in ("xcode", "gradle", "devices"):  # a build, a Gradle daemon or a test running from it
-        return busy_now(p)
+        return busy_now(p) or (busy_now(item["checkout"], builds=True) if item.get("checkout") else None)
     if item["cat"] == "checkout-build":
         pool = item.get("pool")
         if pool and not item.get("dirty_ok"):
@@ -1621,12 +2203,17 @@ def recheck(item):
                 return "git does not answer"
             if s["dirty"]:
                 return "the checkout has uncommitted changes now"
-        if repo_last(p) >= item["since"]:
-            return "the checkout was used after the scan"
-        t = worked_since(p, item["since"])
+        used = used_checkout(p, item["since"])
+        if used:
+            return used
+        item["paths"] = deletable_outputs(item)
+        if not item["paths"]:
+            return "nothing left to delete"
+        t = next((t for q in item["paths"] for t in [written_since(q, item["built_since"])] if t),
+                 None) if "built_since" in item else None
         if t:
-            return f"touched recently ({short(t)})"
-        return busy_now(p) or (None if deletable_outputs(item) else "nothing left to delete")
+            return f"built in the last {(time.time() - item['built_since']) / 3600:.0f} h ({short(t)})"
+        return busy_now(p, fresh=True, builds=bool(pool))
     if item["cat"] == "checkouts":
         if inside(os.path.realpath(os.getcwd()), [p]):
             return "the folder this session runs in"
@@ -1651,6 +2238,36 @@ def recheck(item):
     return None
 
 
+def used_checkout(p, since):
+    if repo_last(p) >= since:
+        return "the checkout was used after the scan"
+    t = worked_since(p, since)
+    return f"touched recently ({short(t)})" if t else None
+
+
+def recheck_temp(item, p):
+    """The same questions as temp_items, asked again."""
+    if inside(os.path.realpath(os.getcwd()), [p]):
+        return "the folder this session runs in"
+    paths = [item["path"]] if item.get("copy") else item["paths"]
+    bad = next((q for q in paths if not plain(q) or kept(q)), None)
+    if bad:
+        return f"protected or behind a symlink ({short(bad)})"
+    cutoff = time.time() - item["hours"] * 3600
+    for q in paths:
+        _, last, evidence = folder_facts(q)
+        if last > cutoff:
+            return f"written {ago(last)} ({short(q)})"
+        if evidence and not item.get("copy"):
+            return f"it holds {short(evidence)}"
+    if item.get("copy") and copy_loss(p, item["apart"]) != item["loss"]:
+        return "what it would lose changed after the scan"
+    busy = held(paths, fresh=True)
+    if busy is None:
+        return busy_now(p)
+    return next(iter(busy.values()), None)
+
+
 def remove(p):
     def force(func, path, _):
         parent = os.path.dirname(path)
@@ -1673,6 +2290,38 @@ def remove(p):
     return f"not deleted {error}".strip() if os.path.lexists(p) else None
 
 
+# Something may start using these at any moment: they leave their place in one step, before the last look.
+MOVED = ("checkout-build", "xcode", "gradle", "devices", "sources", "temp")
+
+
+def set_aside(paths):
+    """{path: its new place} after moving each folder to ASIDE, all at once for whoever looks for it: a build that starts
+    now finds no output at all, never half of it. One that cannot be moved (another volume) stays where it is."""
+    box, moved = ASIDE / f"{os.getpid()}-{time.time_ns()}", {}
+    try:
+        box.mkdir(parents=True)
+    except OSError:
+        return moved
+    for n, p in enumerate(paths):
+        try:
+            os.rename(p, box / str(n))
+            moved[str(p)] = box / str(n)
+        except OSError:
+            pass
+    return moved
+
+
+def started(item, moved):
+    """Why an item just set aside must go back, or None: someone who came between the recheck and the move."""
+    p, build = item["path"], item["cat"] == "checkout-build"
+    why = busy_now(p, fresh=True, builds=build and bool(item.get("pool")))
+    if not why and item.get("checkout"):
+        why = busy_now(item["checkout"], builds=True)
+    if not why and build:
+        why = used_checkout(p, item["since"])
+    return why or next((w for q in moved.values() for w in [hold(q, processes() or "", ())] if w), None)
+
+
 def delete(item):
     if item["kind"] == "cmd":
         try:
@@ -1680,15 +2329,27 @@ def delete(item):
         except (OSError, subprocess.TimeoutExpired) as e:
             return str(e)
         return (r.stderr.strip() or "failed")[-300:] if r.returncode else None
-    if item["kind"] == "dirs":
-        left = [f"{short(q)}: {err}" for q in deletable_outputs(item) for err in [remove(q)] if err]
-        return "; ".join(left[:3]) or None
-    if item["cat"] == "checkouts" and (Path(item["path"]) / ".git").is_file():
-        return remove_worktree(item["path"])
-    return remove(item["path"])
+    p = Path(item["path"])
+    if item["cat"] == "checkouts" and (p / ".git").is_file():
+        return remove_worktree(p)
+    if item.get("copy") and (p / ".git").is_file() and own_worktree(p, git(p, "rev-parse", "--absolute-git-dir") or ""):
+        return remove_worktree(p, "--force")  # its changes are what the user was told would go
+    paths = item["paths"] if item["kind"] == "dirs" else [str(p)]
+    moved = set_aside(paths) if item["cat"] in MOVED else {}
+    why = started(item, moved) if item["cat"] in MOVED else None
+    if why:
+        for q, new in moved.items():
+            if not os.path.lexists(q):  # else a build made it again already: that one stays
+                os.rename(new, q)
+    elif "size" not in item:
+        item["size"] = sum(measure(moved.get(q, q) for q in paths).values())
+    left = [f"{short(q)}: {err}" for q in ([] if why else paths) for err in [remove(moved.get(q, q))] if err]
+    for box in {new.parent for new in moved.values()}:
+        remove(box)
+    return f"put back, {why}" if why else "; ".join(left[:3]) or None
 
 
-def remove_worktree(p):
+def remove_worktree(p, *how):
     """A linked worktree goes with `git worktree remove`, then prune, so its repo forgets it too. Git refuses one
     with changes or untracked files, and nothing then deletes it another way."""
     common = git(p, "rev-parse", "--path-format=absolute", "--git-common-dir")
@@ -1696,7 +2357,7 @@ def remove_worktree(p):
         return "git does not answer"
     main = main_of(common)
     try:
-        r = subprocess.run(["git", "-C", main, "worktree", "remove", str(p)], capture_output=True, text=True,
+        r = subprocess.run(["git", "-C", main, "worktree", "remove", *how, str(p)], capture_output=True, text=True,
                            errors="replace", env=GIT_ENV, timeout=900)
     except (OSError, subprocess.TimeoutExpired) as e:
         return str(e)
@@ -1710,7 +2371,27 @@ def order(item):
     repo = item.get("repo")
     if repo:
         return 2 if repo["worktree"] else 3  # worktrees before the main checkout that owns them
-    return 4 if item["kind"] == "cmd" else 1
+    return 4 if item["kind"] == "cmd" else 2 if item.get("copy") else 1  # the builds in a copy before the copy
+
+
+_LOCK = None
+
+
+def lock():
+    """Whether this is the only cleanup running. The lock ends with the process, however it ends."""
+    global _LOCK
+    try:
+        LOCK.parent.mkdir(parents=True, exist_ok=True)
+        _LOCK = open(LOCK, "w")
+    except OSError as e:
+        sys.exit(f"cannot write {short(LOCK)} ({e.strerror}): run it outside the sandbox")
+    try:
+        fcntl.flock(_LOCK, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    if ASIDE.exists():
+        remove(ASIDE)  # an earlier run was stopped between setting these aside and deleting them
+    return True
 
 
 def clean(args):
@@ -1736,6 +2417,11 @@ def clean(args):
         if missing:
             sys.exit(f"not in the plan: {missing}")
         chosen = [by_id[n] for n in wanted]
+    if not args.dry_run and not lock():
+        sys.exit("another cleanup is running: try again in a few minutes")
+    note = remember_tabs(write=not args.dry_run)
+    if note:
+        print(note)
     free_before, denied = disk()[1], False
     for item in sorted(chosen, key=order):
         label = f"[{item['id']}] {short(item['path'])}"
@@ -1760,19 +2446,86 @@ def clean(args):
 
 # ---------------------------------------------------------------- nightly
 
-def run_item(item, dry_run):
-    """Recheck, then delete (or say what would go). True when it went, or would have."""
-    size = human(sum(measure(item.get("paths", [item["path"]])).values()))
-    why = recheck(item)
-    if why:
-        print(f"  – skipped {short(item['path'])}: {why}")
+def run_item(item, dry_run, say=print):
+    """Recheck, then delete (or say what would go). True when it went, or would have; else item["kept"] says why."""
+    if item["cat"] == "checkouts":
+        item["size"] = sum(measure([item["path"]]).values())  # git deletes it: nothing is left to measure on the way
+    item["kept"] = recheck(item)
+    if item["kept"]:
         return False
     if dry_run:
-        print(f"  · would delete {short(item['path'])} ({size}) — {item['reason']}")
+        item["size"] = sum(measure(item.get("paths", [item["path"]])).values())
+        say(f"  · would delete {short(item['path'])} ({human(item['size'])}) — {item['reason']}")
         return True
     err = delete(item)
-    print(f"  ✗ {short(item['path'])}: {err}" if err else f"  ✓ {short(item['path'])} ({size}) — {item['reason']}")
+    if err and err.startswith("put back"):
+        item["kept"] = err
+    else:
+        say(f"  ✗ {short(item['path'])}: {err}" if err else
+            f"  ✓ {short(item['path'])} ({human(item.get('size', 0))}) — {item['reason']}")
     return not err
+
+
+def reflog_time(gitdir):
+    """When HEAD last moved, from the last line of its reflog; 0 without one."""
+    try:
+        with open(Path(gitdir) / "logs/HEAD", "rb") as f:
+            f.seek(max(0, os.fstat(f.fileno()).st_size - 8192))
+            return float(re.search(rb"> (\d+) [+-]\d{4}(\t|$)", f.read().splitlines()[-1]).group(1))
+    except (OSError, IndexError, AttributeError):
+        return 0.0
+
+
+def idle_builds(dirs, args, cwd):
+    """(items: the build output of pool checkouts to delete now, {folder: why} for every other checkout). The cheap
+    questions come first: this runs every hour, and most hours nothing goes."""
+    since, since_dirty = time.time() - args.idle_hours * 3600, midnight(args.dirty_checkout_days - 1)
+    live = claimed(builds=True)
+    if live is None:
+        return [], {str(d): "cannot read a pool's claims file" for d in dirs}
+
+    def look(d):
+        if inside(cwd, [d]):
+            return "the folder this run works in"
+        if kept(d):
+            return f"protected by {KEEP}"
+        if str(d) in live:
+            return hold(d, "", live)
+        if not (d / ".git").exists():
+            return "not a git checkout"
+        gitdir = git(d, "rev-parse", "--absolute-git-dir")
+        if gitdir is None:
+            return "git does not answer"
+        names = pool_build_dirs(d)
+        last = max(mtime(Path(gitdir) / "index"), mtime(Path(gitdir) / "HEAD"), reflog_time(gitdir),
+                   *(mtime(e.path) for e in entries(d) if e.name not in {".DS_Store", ".git", *names}))
+        if last >= since:
+            return f"used {ago(last)}"
+        outs = build_outputs(d, names)
+        if not outs:
+            return "no build output"
+        status = git(d, "status", "--porcelain")
+        if status is None:
+            return "git does not answer"
+        limit = since_dirty if status else since
+        touched = str(d) if last >= limit else worked_since(d, limit)
+        if touched:
+            return ("uncommitted changes" if status else "used") + f", {short(touched)} touched {ago(mtime(touched))}"
+        label = (f"uncommitted changes (they stay), idle for {args.dirty_checkout_days} days" if status else
+                 f"clean, idle for {args.idle_hours} h")
+        return {**build_item(d, outs, limit, bool(status), label), "built_since": since}
+
+    with ThreadPoolExecutor(4) as pool:
+        found = dict(zip(map(str, dirs), pool.map(look, dirs)))
+    items = [i for i in found.values() if isinstance(i, dict)]
+    blob = processes(fresh=True) if items else ""
+    for i in items:
+        why = "cannot read the running processes" if blob is None else hold(i["path"], blob, (), builds=True)
+        built = None if why else next((t for q in i["paths"] for t in [written_since(q, since)] if t), None)
+        if why or built:
+            found[i["path"]] = why or f"built in the last {args.idle_hours} h ({short(built)})"
+    return ([i for i in found.values() if isinstance(i, dict)],
+            {d: why for d, why in found.items() if isinstance(why, str)})
 
 
 def nightly_checkouts(states, busy, cwd):
@@ -1798,75 +2551,189 @@ def nightly_checkouts(states, busy, cwd):
                 kept_dirs.append((d, "running processes or a claims file not readable"))
             else:
                 candidates[d] = s
-        found, why = pool_items(candidates, busy or set(), days, cwd)
+        found, why = pool_items(candidates, busy or {}, days, cwd)
         kept_dirs += why
         for i in found:
             (items.append(i) if i["auto"] else kept_dirs.append((Path(i["path"]), i["reason"])))
     return items, kept_dirs
 
 
+def lower_priority():
+    """An hourly run must not slow down the work next to it. launchd's own Nice and LowPriorityIO reach only the app that
+    starts this script, not the script."""
+    try:
+        os.nice(10)
+        if sys.platform == "darwin":
+            ctypes.CDLL(None).setiopolicy_np(0, 0, 3)  # disk, the whole process and its children, throttled
+    except (OSError, AttributeError):
+        pass
+
+
+def trim_log():
+    """Keep the newest half of the log this run's output is appended to, once it is over LOG_MAX."""
+    try:
+        st = os.fstat(1)
+        if st.st_size <= LOG_MAX or not stat.S_ISREG(st.st_mode) or not fcntl.fcntl(1, fcntl.F_GETFL) & os.O_APPEND:
+            return
+        path = os.fsdecode(fcntl.fcntl(1, fcntl.F_GETPATH, bytes(1024)).split(b"\0")[0]) if sys.platform == "darwin" \
+            else os.readlink("/proc/self/fd/1")
+        if "disk-cleanup" not in os.path.basename(path):
+            return  # a log shared with something else
+        with open(path, "r+b") as f:
+            f.seek(-LOG_MAX // 2, os.SEEK_END)
+            f.readline()
+            newest = f.read()
+            f.seek(0)
+            f.write(newest)
+            f.truncate()
+    except OSError:
+        pass
+
+
+def daily_due(last):
+    """Whether the once-a-day part has not run since DAILY_HOUR last struck."""
+    struck = midnight() + DAILY_HOUR * 3600
+    return last < (struck if time.time() >= struck else struck - DAY)
+
+
 def nightly(args):
-    """No plan and nobody to ask: only what scan marks safe and no build fails to bring back - the build output of
-    pool checkouts idle for --idle-hours that nothing holds, DerivedData that is orphaned, unused or whose checkout
-    just lost its build, the configured device leftovers, and Kap's old temp recordings (exports are pasted
-    elsewhere); in the pools that opt in, their idle linked worktrees whole. Each item goes through the same recheck
-    as clean, right before its delete."""
-    print(f"— nightly {time.strftime('%Y-%m-%d %H:%M')}" + (f" · config {short(CONFIG_PATH)}" if CONFIG_PATH else ""),
-          flush=True)
+    """The unattended run: no plan and nobody to ask, while people work. Only what scan marks safe and no build fails to
+    bring back: the build output of pool checkouts nobody used or built in for --idle-hours and nothing holds, and
+    DerivedData that is orphaned, unused or whose checkout just lost its build. Once a day also what a running program
+    may be reading without a trace and whose limits are days anyway: the configured device leftovers, Kap's old temp
+    recordings, and in the pools that opt in their idle linked worktrees whole. Each item goes through the same recheck
+    as clean, right before its delete. The temp folders are left to scan."""
+    now, dry, free = time.strftime("%Y-%m-%d %H:%M"), args.dry_run, disk()[1]
+    if not dry:
+        if not lock():
+            print(f"{now} · another cleanup is running: nothing done")
+            return
+        trim_log()
     for root, _, _ in pools():
         try:
             os.listdir(root)  # glob swallows a privacy denial and would report "nothing to clean"
         except PermissionError:
-            sys.exit(f"{root}: macOS denies access (Privacy & Security → Files and Folders: allow the app that "
+            sys.exit(f"{now} · {root}: macOS denies access (Privacy & Security → Files and Folders: allow the app that "
                      "runs this script)")
         except OSError:
             pass
-    dirs = pool_checkouts()
-    with ThreadPoolExecutor(8) as pool:
-        states = dict(zip(dirs, pool.map(repo_state, dirs)))
-    cwd = os.path.realpath(os.getcwd())
-    held_now = held(dirs)
-    busy = held_now
-    if busy is None:  # nobody to ask and no way to tell who works where: touch no checkout
-        print("  running processes or a claims file not readable: checkouts skipped")
-        busy = {str(d) for d in dirs}
-    busy |= {str(d) for d in dirs if kept(d)}
-    free_before = disk()[1]
-    whole, keep = nightly_checkouts(states, held_now, cwd)
-    if any("nightly_delete_days" in pool for pool in CFG.get("pools", [])):
-        print(f"  {len(whole)} idle worktrees to delete whole, {len(keep)} checkouts kept", flush=True)
-        for d, why in keep:
-            print(f"  – kept {short(d)}: {why}")
-    gone = [i["path"] for i in whole if run_item(i, args.dry_run)]
-    builds = pool_builds(states, gone, cwd, time.time() - args.idle_hours * 3600,
-                         midnight(args.dirty_checkout_days - 1), f"clean, idle for {args.idle_hours} h",
-                         f"uncommitted changes (they stay), idle for {args.dirty_checkout_days} days", busy)
-    if dirs:
-        repos = {str(d) for d, s in states.items() if s}
-        print(f"  {len(repos)} checkouts ({len(busy & repos)} in use or protected), {len(builds)} with build output"
-              " to remove", flush=True)
+    said = []
+
+    def say(line=None):
+        if not said:
+            said.append(f"— unattended run {now}" + (f" · config {short(CONFIG_PATH)}" if CONFIG_PATH else ""))
+            print(said[0], flush=True)
+        if line:
+            print(line, flush=True)
+
+    def go(found, kept_dirs):
+        """The paths of `found` that went; why each other one stays is added to `kept_dirs`."""
+        gone = []
+        for i in found:
+            if run_item(i, dry, say):
+                gone.append(i)
+            elif i["kept"]:
+                kept_dirs[i["path"]] = i["kept"]
+        freed.append(sum(i.get("size", 0) for i in gone))
+        return [i["path"] for i in gone]
+
+    if dry:
+        say()
+    note = remember_tabs(write=not dry)
+    if note:
+        say(f"  {note}")
+    state, freed, cwd = read_run(NIGHTLY), [], os.path.realpath(os.getcwd())
+    daily = args.daily or daily_due(state.get("daily_at", 0))
+    dirs, whole, worktrees, other = pool_checkouts(), {}, [], {}
+    if daily:
+        opted = [d for d in dirs if "nightly_delete_days" in pool_of(d)]
+        with ThreadPoolExecutor(8) as pool:
+            states = dict(zip(opted, pool.map(repo_state, opted)))
+        found, why = nightly_checkouts(states, held(opted) if opted else {}, cwd)
+        whole.update((str(d), w) for d, w in why)
+        worktrees = go(found, whole)
     # Builds first: only a checkout whose build really went loses its DerivedData too.
-    cleared = [i["path"] for i in builds if run_item(i, args.dry_run)]
-    derived = list(derived_items(args.derived_days, cleared, busy | {i["path"] for i in builds if i["path"] not in cleared},
-                                 f"its checkout was idle for {args.idle_hours} h"))
-    groups = [(derived, "DerivedData")]
-    if db_copy_dirs():
-        groups.append((list(db_copies()), "phone DB copies"))
-    if signed_apps_root():
-        groups.append((list(orphan_apps(args.idle_hours, args.days)),
-                       f"signed app copies of vanished checkouts or signed {args.days} days ago"))
-    groups.append(([{"cat": "recordings", "path": str(p), "kind": kind, "mtime": mtime(p), "reason": why}
-                    for p, kind, _, why in kap_temp(args.kap_days, args.kap_exported_days) if plain(p) and not kept(p)],
-                   "Kap temp recordings"))
-    for found, what in groups:
-        print(f"  {len(found)} {what}", flush=True)
-        for item in found:
-            run_item(item, args.dry_run)
-    if args.dry_run:
-        return
-    freed = max(0, disk()[1] - free_before)
-    print(f"freed {human(freed)} · now {human(disk()[1])} free")
-    record_run(NIGHTLY, freed)
+    builds, stay = idle_builds([d for d in dirs if str(d) not in worktrees], args, cwd)
+    cleared = go(builds, stay)
+    slots = claimed()
+    taken = [str(d) for d in dirs if str(d) not in cleared and (slots is None or str(d) in slots or kept(d) or inside(cwd, [d]))]
+    derived = list(derived_items(args.derived_days, cleared, taken, f"its checkout was idle for {args.idle_hours} h"))
+    for i in derived:
+        ws = derived_info(i["path"])[0]
+        i["checkout"] = next((str(d) for d in dirs if ws and inside(os.path.realpath(ws), [d])), None)
+        # Xcode dates its use of a project's folder; the caches all projects share only show it in their files
+        i["since"] = time.time() - (args.idle_hours * 3600 if ws else args.derived_days * DAY)
+    go(derived, other)
+    if daily:
+        go(db_copies(), other)
+        go(orphan_apps(args.idle_hours, args.days), other)
+        go([{"cat": "recordings", "path": str(p), "kind": kind, "mtime": mtime(p), "reason": why}
+            for p, kind, _, why in kap_temp(args.kap_days, args.kap_exported_days) if plain(p) and not kept(p)], other)
+
+    total = sum(freed)
+    if said:
+        print(f"{'would free' if dry else 'freed'} {human(total)} · {human(disk()[1])} free")
+    else:
+        print(f"{now} · nothing to delete · {len(stay)} checkouts kept · {human(free)} free")
+    # the reasons without their numbers and names: "used 3 h ago" becoming 4 is no news
+    news = [[d, re.split(r"[\d(,]| less", w)[0].strip()] for d, w in sorted(stay.items())]
+    if dry or daily or news != state.get("kept"):
+        for d, w in sorted(whole.items()):
+            print(f"  – kept {short(d)}: {w}")
+        for d, w in sorted(stay.items()):
+            print(f"  – kept the build of {short(d)}: {w}")
+        for d, w in sorted(other.items()):
+            print(f"  – kept {short(d)}: {w}")
+    if not dry:
+        runs = [r for r in state.get("runs", []) if idle_days(r[0]) < 1]
+        record_run(NIGHTLY, total, runs=[*runs, [time.time(), total]], kept=news,
+                   daily_at=time.time() if daily else state.get("daily_at", 0))
+
+
+# ---------------------------------------------------------------- one checkout, when its work is done
+
+def callers():
+    """This process and the ones it descends from: the shell, the agent session that asks."""
+    try:
+        rows = subprocess.run(["ps", "-ax", "-o", "pid=,ppid="], capture_output=True, text=True, timeout=60).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        rows = f"{os.getpid()} {os.getppid()}\n{os.getppid()} 1"
+    parent, found, pid = dict(ln.split() for ln in rows.splitlines()), set(), str(os.getpid())
+    while pid in parent and pid not in found and pid != "1":
+        found.add(pid)
+        pid = parent[pid]
+    return found
+
+
+def build_output(args):
+    """Delete the build output of one checkout, DerivedData included, or say why it stays (exit 1)."""
+    d = Path(args.checkout).expanduser().resolve()
+    CALLERS.update(callers())
+    s, live = repo_state(d) if (d / ".git").exists() else None, claimed()
+    for bad, why in ((s is None, "not the top folder of a git checkout"),
+                     (live is None, "cannot read a pool's claims file"), (str(d) in (live or ()), "a session claimed it"),
+                     (s and (s["dirty"] or not s["status_ok"]), "it has uncommitted changes, so somebody works in it")):
+        if bad:
+            sys.exit(f"{short(d)}: {why}: nothing deleted")
+    tries = 0 if args.dry_run else 24
+    while tries and not lock():
+        tries -= 1
+        if not tries:
+            sys.exit("another cleanup is running: nothing deleted")
+        time.sleep(5)
+    now = time.time()
+    outs = build_outputs(d, pool_build_dirs(d))
+    items = [build_item(d, outs, now, False, "asked for")] if outs else []
+    for i in derived_items(10 ** 6, [str(d)], (), "asked for"):
+        ws = derived_info(i["path"])[0]
+        if ws and inside(os.path.realpath(ws), [d]):
+            items.append({**i, "checkout": str(d)})
+    kept_ones = [i for i in items if not run_item(i, args.dry_run)]
+    for i in kept_ones:
+        print(f"  – kept the build of {short(i['path'])}: {i['kept'] or 'see above'}")
+    if not items:
+        print(f"{short(d)}: no build output")
+    sys.exit(1 if kept_ones else 0)
 
 
 # ---------------------------------------------------------------- main
@@ -1912,6 +2779,8 @@ def main():
     s.add_argument("--archive-days", type=at_least_one, default=3,
                    help="days no file of a device-test source copy may have changed before it is offered")
     s.add_argument("--derived-days", type=at_least_one, default=7, help="days a DerivedData folder must be unused")
+    s.add_argument("--temp-hours", type=at_least_one, default=24,
+                   help="hours no file of a build left in a temp folder may have been written before it is offered")
     s.add_argument("--cache-hours", type=at_least_one, default=24, help="hours a ~/Library/Caches entry must be unused")
     s.add_argument("--recording-days", type=at_least_one, default=7, help="days before a recording is offered")
     kap_args(s)
@@ -1922,24 +2791,30 @@ def main():
     pick = c.add_mutually_exclusive_group(required=True)
     pick.add_argument("--ids", help="e.g. 1,4,7-12: the only way to delete TO LOOK AT and ⚠ items")
     pick.add_argument("--all-safe", action="store_true", help="every safe item")
-    pick.add_argument("--cat", help="recordings,checkouts,checkout-build,sources,xcode,gradle,devices,packages,cache,ide "
+    pick.add_argument("--cat", help="recordings,checkouts,checkout-build,sources,temp,xcode,gradle,devices,packages,cache,ide "
                                     "(their safe items)")
     c.add_argument("--dry-run", action="store_true")
-    n = sub.add_parser("nightly", help="unattended: regenerable build output, Kap's old temp recordings, idle worktrees "
-                                         "of the pools that opt in")
+    n = sub.add_parser("nightly", help="unattended, up to every hour: regenerable build output; once a day Kap's old temp "
+                                       "recordings and the idle worktrees of the pools that opt in")
     n.add_argument("--idle-hours", type=at_least_one, default=8,
-                   help="hours a clean pool checkout must be untouched before its build output goes")
+                   help="hours nobody must have used a clean pool checkout, or built in it, before its build output goes")
+    n.add_argument("--daily", action="store_true", help="do the once-a-day part now, also if today's run did it")
     n.add_argument("--days", type=at_least_one, default=14, help="days after which a signed app copy goes, as in scan")
     n.add_argument("--dirty-checkout-days", type=at_least_one, default=7, help="as in scan")
     n.add_argument("--derived-days", type=at_least_one, default=7, help="as in scan")
     kap_args(n)
     n.add_argument("--dry-run", action="store_true")
+    b = sub.add_parser("build-output", help="delete the build output of one checkout now, when its work is done")
+    b.add_argument("checkout")
+    b.add_argument("--dry-run", action="store_true")
     defaults = CFG.get("defaults", {})
     if isinstance(defaults, dict):
         for p in (s, n):
             p.set_defaults(**{k: v for k, v in defaults.items() if any(a.dest == k for a in p._actions)})
     args = ap.parse_args()
-    {"scan": scan, "clean": clean, "nightly": nightly}[args.command](args)
+    if args.command == "nightly":
+        lower_priority()
+    {"scan": scan, "clean": clean, "nightly": nightly, "build-output": build_output}[args.command](args)
 
 
 if __name__ == "__main__":

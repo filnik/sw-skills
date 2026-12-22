@@ -2,6 +2,7 @@
 """Tests for skills/disk-cleanup/scripts/disk_cleanup.py on a throwaway HOME. Run: python3 tests/test_disk_cleanup.py
 (exit 0 = green). Nothing outside the temporary folder is read for deletion or deleted."""
 import argparse
+import calendar
 import contextlib
 import importlib.util
 import io
@@ -28,6 +29,9 @@ OLD = time.time() - 30 * 86400
 KAP = TMP / "kap-temp"  # stands for the per-user temp dir Kap records into
 KAP.mkdir()
 dc.user_temp = lambda: KAP
+dc.TMP_DIR = TMP / "slash-tmp"  # stands for /tmp
+dc.TMP_DIR.mkdir()
+dc.WRITTEN = "m"  # a test can age a file's modification time, not its change time
 
 
 def age(root, ts=OLD):
@@ -313,13 +317,13 @@ def test_idle_clean_pool_checkout_goes_whole_and_dirty_or_claimed_ones_are_kept(
         dirs = dc.pool_checkouts()
         dc.processes = lambda fresh=False: ""
         in_use = dc.held(dirs)
-        assert in_use == {str(taken)}, "a claim whose session ended reserves nothing"
+        assert set(in_use) == {str(taken)}, "a claim whose session ended reserves nothing"
         repos, kept = dc.pool_items({d: dc.repo_state(d) for d in dirs}, in_use, 20, "/")
         assert sorted(Path(r["path"]).name for r in repos) == ["slot-clean", "slot-ended"], repos
         assert all(r["auto"] for r in repos)
         why = {d.name: w for d, w in kept}
         assert why["slot-dirty"].startswith("1 modified or untracked files"), why
-        assert why["slot-taken"].startswith("a running process uses it"), why
+        assert why["slot-taken"] == "a session claimed it", why
         assert dc.fenced({"cat": "checkouts", "path": str(clean), "kind": "dir"})
         assert not dc.fenced({"cat": "checkouts", "path": str(pool), "kind": "dir"})
 
@@ -392,25 +396,25 @@ def test_claims_can_be_a_slots_file_that_reserves_the_folders_its_entries_name()
         for n in ("app-1", "app-2", "web-2", "app-3"):
             pushed(n, pool)
         dc.processes = lambda fresh=False: ""
-        assert dc.claimed() == set(), "no slots file: nothing reserved"
+        assert set(dc.claimed()) == set(), "no slots file: nothing reserved"
         slots.write_text(json.dumps({"slots": {"1": {"repos": ["app"]}, "2": {"repos": ["app", "web"]}},
                                      "released_units": {"3": {"repos": ["app"]}}}))
         want = {str(pool / n) for n in ("app-1", "app-2", "web-2")}
-        assert dc.claimed() == want, dc.claimed()
+        assert set(dc.claimed()) == want, dc.claimed()
         dirs = dc.pool_checkouts()
-        assert dc.held(dirs) == want
+        assert set(dc.held(dirs)) == want
         states = {d: dc.repo_state(d) for d in dirs}
         repos, kept_dirs = dc.pool_items(states, dc.held(dirs), 20, "/")
         assert [Path(r["path"]).name for r in repos] == ["app-3"], "a slot's checkouts stay whole"
         builds = dc.pool_builds(states, [], "/", dc.midnight(0), dc.midnight(6), "", "", dc.held(dirs))
         assert [Path(b["path"]).name for b in builds] == ["app-3"], "and keep their build output"
-        assert dc.busy_now(pool / "app-2") == "a running process uses it, or a session claimed it"
+        assert dc.busy_now(pool / "app-2") == "a session claimed it"
         slots.write_text("{not json")
         assert dc.claimed() is None and dc.held(dirs) is None, "an unreadable file reserves everything"
         slots.write_text(json.dumps({"slots": ["x"]}))
         assert dc.claimed() is None
         slots.write_text(json.dumps({"slots": {"../x": {"repos": ["app"]}, "4": {"repos": ["a/b"]}}}))
-        assert dc.claimed() == set(), "an entry cannot name a folder outside the pool"
+        assert set(dc.claimed()) == set(), "an entry cannot name a folder outside the pool"
 
 
 MARKER = ".devtest-source-archive.json"
@@ -486,7 +490,7 @@ def test_a_source_archive_goes_only_inside_its_fence_and_not_when_touched_or_hel
     write(b / "apps/mobile/build/new.o")  # a build runs in it after the scan
     assert dc.recheck(by["build-two"]), "touched after the scan"
     dc.processes = lambda fresh=False: f"java\n{c}/apps/mobile\n"
-    assert dc.recheck(by["build-three"]) == "a running process uses it, or a session claimed it"
+    assert dc.recheck(by["build-three"]) == "a running process uses it"
     dc.processes = lambda fresh=False: ""
     # the fence: a marker is needed, in a valid manifest, under the roots, and never in a clone
     plain_dir = root / "no-marker"
@@ -513,7 +517,7 @@ def test_a_source_archive_goes_only_inside_its_fence_and_not_when_touched_or_hel
 
 
 NIGHT = argparse.Namespace(idle_hours=8, days=14, dirty_checkout_days=7, derived_days=7, kap_days=5,
-                           kap_exported_days=2, dry_run=False)
+                           kap_exported_days=2, dry_run=False, daily=True)
 
 
 def gitc(where, *args):
@@ -557,12 +561,12 @@ def slot(bare, name, *how, at="HEAD"):
     return idle(path)
 
 
-def night(block, cwd=None, dry_run=False):
+def night(block, cwd=None, dry_run=False, daily=True):
     out, here = io.StringIO(), os.getcwd()
     try:
         os.chdir(cwd or TMP)
         with configured(block), contextlib.redirect_stdout(out):
-            dc.nightly(argparse.Namespace(**{**vars(NIGHT), "dry_run": dry_run}))
+            dc.nightly(argparse.Namespace(**{**vars(NIGHT), "dry_run": dry_run, "daily": daily}))
     finally:
         os.chdir(here)
     return out.getvalue()
@@ -609,13 +613,13 @@ def test_nightly_deletes_only_idle_clean_pushed_free_worktrees_and_says_why_it_k
     done.wait()
     (root / "claims.json").write_text(json.dumps({str(claimed): {"pid": str(os.getpid())},
                                                   str(ended): {"pid": str(done.pid)}}))
-    dc.processes = lambda fresh=False: f"{held}/src.js"
+    dc.processes = lambda fresh=False: f"node[77] {held}/src.js"
     block = {"pools": [{"root": "~/wpool", "checkouts": ["app-*", ".app.git"], "claims": "claims.json",
                         "nightly_delete_days": 7}]}
     reasons = {dirty: "1 modified or untracked files", untracked: "1 modified or untracked files",
                unpushed: "1 commits on topic not on any remote", stashed: "1 stashes made here",
-               claimed: "a running process uses it, or a session claimed it",
-               held: "a running process uses it, or a session claimed it", here: "the folder this session runs in",
+               claimed: "a session claimed it", held: "a running process uses it (node[77])",
+               here: "the folder this session runs in",
                recent: "clean, but touched 2 days ago", edited: "app-edited/lib/a.js changed in the last 7 days",
                locked: "locked (git worktree lock)", merging: "a git operation in progress (MERGE_HEAD)",
                secrets: "ignored files no build brings back: .env", clone: "not a linked worktree",
@@ -650,7 +654,7 @@ def test_nightly_deletes_no_worktree_when_claims_or_processes_are_unreadable_or_
     assert one.exists() and two.exists() and "not readable" in kept_line(out, two), out
     dc.processes = lambda fresh=False: ""
     out = night({"pools": [pool]})
-    assert one.exists() and two.exists() and "kept" not in out, "a pool without nightly_delete_days loses nothing"
+    assert one.exists() and two.exists() and not kept_line(out, one), "a pool without nightly_delete_days loses nothing"
     out = night({"pools": [{**pool, "nightly_delete_days": "7"}]})
     assert one.exists() and "not a whole number" in kept_line(out, one), out
 
@@ -663,7 +667,7 @@ def test_nightly_deletes_no_worktree_when_claims_or_processes_are_unreadable_or_
         with contextlib.redirect_stdout(out):
             went = [dc.run_item(i, False) for i in sorted(items, key=lambda i: i["path"])]
     assert went == [False, True] and one.exists() and not two.exists(), out.getvalue()
-    assert "a running process uses it, or a session claimed it" in out.getvalue()
+    assert [i["kept"] for i in sorted(items, key=lambda i: i["path"])] == ["a session claimed it", None], items
 
 
 def test_pools_sharing_a_root_keep_their_own_build_dirs_and_a_given_config_is_not_remembered():
@@ -1022,6 +1026,788 @@ def test_clean_deletes_a_stale_ide_folder_only_while_it_is_stale_and_inside_the_
         dc.clean(argparse.Namespace(plan=str(plan), all_safe=False, cat="ide", ids=None, dry_run=False))
     assert not old.exists() and not back.exists() and cur.exists()
     assert not dc.fenced({"cat": "ide", "path": str(H / "Library/Caches/AndroidStudio2026.1.4"), "kind": "dir"})
+
+
+def waiting_pool(name, *slots, ids=True):
+    """A pool of checkouts idle for 30 days with build output, and the function that writes its slots file."""
+    pool, file = H / name, H / f"{name}.json"
+    for n in slots:
+        pushed(f"app-{n}", pool)
+    spec = {"file": f"~/{name}.json", "entries": "slots", "folder": "{repo}-{id}", "repos": "repos",
+            "waiting_phases": ["review", "merge"]}
+
+    def phases(**by_id):
+        file.write_text(json.dumps({"slots": {k[1:]: {"repos": ["app"], **(v if isinstance(v, dict) else {"phase": v} if v else {})}
+                                              for k, v in by_id.items()}}))
+    return pool, {"pools": [{"root": f"~/{name}", "checkouts": ["app-*"], "claims": spec}]}, phases
+
+
+def built(checkout):
+    return (checkout / "node_modules/pkg/index.js").is_file()
+
+
+def build_line(out, p):
+    return next((ln for ln in out.splitlines() if ln.startswith(f"  – kept the build of {dc.short(p)}: ")), "")
+
+
+def test_a_slot_that_only_waits_loses_its_idle_build_like_an_unclaimed_checkout_and_every_other_slot_keeps_it():
+    pool, block, phases = waiting_pool("wait1", *range(1, 10))
+    app = lambda n: pool / f"app-{n}"
+    for n, days in ((4, 2), (5, 30)):  # uncommitted changes
+        write(app(n) / "notes.txt")
+        age(app(n), time.time() - days * dc.DAY)
+    os.utime(app(6) / "lib/a.js", (time.time() - 3600,) * 2)  # someone worked there an hour ago
+    write(app(9) / "node_modules/pkg/index.js")  # someone built there just now
+    phases(s1="review", s2="build", s3=None, s4="review", s5="merge", s6="review", s8="review", s9="review")
+    dc.processes = lambda fresh=False: f"claude[7] {app(8)}/src.js"
+    kept_why = {2: "a session claimed it (phase build)", 3: "a session claimed it", 4: "uncommitted changes",
+                6: "used, ", 8: "a running process uses it (claude[7])", 9: "built in the last 8 h"}
+    out = night(block, dry_run=True, daily=False)
+    assert all(built(app(n)) for n in range(1, 10)) and out.count("would delete") == 3, out
+    out = night(block, daily=False)
+    assert [n for n in range(1, 10) if not built(app(n))] == [1, 5, 7], out
+    for n, why in kept_why.items():
+        assert f": {why}" in build_line(out, app(n)), (n, why, out)
+    assert "its slot only waits (phase review)" in out, out
+    assert all((app(n) / ".git/HEAD").is_file() and (app(n) / "src.js").is_file() for n in range(1, 10)), "never whole"
+    assert (app(5) / "notes.txt").is_file()
+    with configured(block):
+        dirs = dc.pool_checkouts()
+        repos, _ = dc.pool_items({d: dc.repo_state(d) for d in dirs}, dc.held(dirs), 20, "/")
+        assert [r["path"] for r in repos] == [str(app(7))], "scan offers no slot's checkout whole, waiting or not"
+
+
+def test_waiting_phases_free_nothing_when_missing_or_malformed_or_when_the_slots_file_is_unreadable():
+    pool, block, phases = waiting_pool("wait2", 1)
+    phases(s1="review")
+    dc.processes = lambda fresh=False: ""
+    spec = block["pools"][0]["claims"]
+    for bad in ("review", [1, "review"], {"review": True}, None):
+        spec["waiting_phases"] = bad
+        out = night(block)
+        assert built(pool / "app-1") and "a session claimed it" in build_line(out, pool / "app-1"), out
+    spec["waiting_phases"] = ["review"]
+    (H / "wait2.json").write_text("{not json")
+    out = night(block, daily=False)
+    assert built(pool / "app-1") and "cannot read a pool's claims file" in build_line(out, pool / "app-1"), out
+    phases(s1="review")
+    out = night(block, daily=False)
+    assert not built(pool / "app-1"), out
+
+
+def test_a_slot_that_leaves_its_waiting_phase_keeps_its_build_also_between_the_last_check_and_the_delete():
+    pool, block, phases = waiting_pool("wait3", 1, 2, 3)
+    dc.processes = lambda fresh=False: ""
+    phases(s1="review", s2="review", s3="review")
+    real = dc.set_aside
+
+    def build_starts(change):
+        def moved(paths):
+            done = real(paths)
+            change()
+            return done
+        dc.set_aside = moved
+
+    with configured(block):
+        items, _ = dc.idle_builds(dc.pool_checkouts(), NIGHT, "/")
+        one, two, three = sorted(items, key=lambda i: i["path"])
+        phases(s1="build", s2="review", s3="review")
+        assert dc.run_item(one, False) is False and one["kept"] == "a session claimed it (phase build)", one
+        try:
+            build_starts(lambda: phases(s2="build", s3="review"))
+            assert dc.run_item(two, False) is False and "phase build" in two["kept"], two
+            assert built(pool / "app-2"), "its build output is back where it was"
+
+            def starts():
+                dc.processes = lambda fresh=False: f"java[9] {pool}/app-3/gradle"
+                write(pool / "app-3/node_modules/new.js")
+            build_starts(starts)
+            assert dc.run_item(three, False) is False, three
+            assert os.listdir(pool / "app-3/node_modules") == ["new.js"], "what the new build wrote stays"
+        finally:
+            dc.set_aside = real
+            dc.processes = lambda fresh=False: ""
+    assert list(dc.ASIDE.iterdir()) == [], "nothing is left aside"
+    write(dc.ASIDE / "1-1/0/x")
+    assert dc.lock() and not dc.ASIDE.exists(), "what a stopped run left aside goes with the next one"
+
+
+def session_file(folder, name, pid, sid, start="Mon Dec 21 08:00:00 2026"):
+    write(H / folder / f"{name}.json", json.dumps({"pid": pid, "sessionId": sid, "cwd": "/", "procStart": start}))
+
+
+def ended_pid():
+    p = subprocess.Popen(["/usr/bin/true"])
+    p.wait()
+    return p.pid
+
+
+@contextlib.contextmanager
+def open_tabs(*names, starts):
+    """One running process per name, as a tab: {name: pid}. `starts`: what ps says of each pid, None for all others."""
+    procs = {n: subprocess.Popen(["/bin/sleep", "600"]) for n in names}
+    real = getattr(dc, "process_start", None)
+    dc.process_start = lambda pid: starts.get(next((n for n, p in procs.items() if p.pid == pid), None))
+    try:
+        yield {n: p.pid for n, p in procs.items()}, procs
+    finally:
+        dc.process_start = real
+        for p in procs.values():
+            p.kill()
+            p.wait()
+
+
+def test_a_waiting_slot_keeps_its_build_while_its_session_is_open_and_loses_it_once_the_session_ended():
+    pool, block, phases = waiting_pool("tabs1", *range(1, 9))
+    block["pools"][0]["claims"]["sessions"] = {"field": "owner", "folders": ["~/s4/a", "~/s4/missing", "~/s4/b"]}
+    slot = lambda owner, phase="review": {"phase": phase, "owner": owner}
+    session_file("s4/a", "3", ended_pid(), "ended")
+    write(H / "s4/a/1.key", "{not json")
+    phases(s1=slot("open-a"), s2=slot("open-b", "merge"), s3=slot("ended"), s4=slot("never seen"), s5="review",
+           s6=slot("ended", "build"), s7=slot(7), s8=slot(None))
+    dc.processes = lambda fresh=False: ""
+    kept_why = {1: "its session is open (phase review)", 2: "its session is open (phase merge)",
+                6: "a session claimed it (phase build)", 7: "cannot tell whether its session is open (phase review)"}
+    with open_tabs(1, 2, starts={}) as (pid, _):
+        session_file("s4/a", "1", pid[1], "open-a")
+        session_file("s4/b", "2", pid[2], "open-b")
+        out = night(block, daily=False)
+    assert [n for n in range(1, 9) if not built(pool / f"app-{n}")] == [3, 4, 5, 8], out
+    for n, why in kept_why.items():
+        assert build_line(out, pool / f"app-{n}").endswith(f": {why}"), (n, why, out)
+    (H / "s4/b/2.json").unlink()  # both processes ended, and one left its file behind
+    out = night(block, daily=False)
+    assert not built(pool / "app-1") and not built(pool / "app-2") and built(pool / "app-6"), out
+
+
+def test_a_waiting_slot_keeps_its_build_when_the_open_sessions_cannot_be_read_and_one_with_no_session_does_not_care():
+    pool, block, phases = waiting_pool("tabs2", 1, 2)
+    spec = block["pools"][0]["claims"]
+    phases(s1={"phase": "review", "session": "ended"}, s2="review")
+    dc.processes = lambda fresh=False: ""
+    good = {"field": "session", "folders": ["~/s5"]}
+    unsure = "cannot tell whether its session is open (phase review)"
+
+    def keeps(label, both=False):
+        out = night(block, dry_run=True, daily=False)
+        assert build_line(out, pool / "app-1").endswith(unsure), (label, out)
+        assert bool(build_line(out, pool / "app-2")) == both and out.count("would delete") == (not both), (label, out)
+
+    for bad in ("~/s5", None, [], {"field": "session"}, {"folders": ["~/s5"]}, {"field": 1, "folders": ["~/s5"]},
+                {"field": "session", "folders": "~/s5"}, {"field": "session", "folders": []},
+                {"field": "session", "folders": ["~/s5", 1]}):
+        spec["sessions"] = bad
+        keeps(bad, both=True)
+    spec["sessions"] = good
+    for text in ("{not json", "[]", "{}", '{"pid": 1}', '{"sessionId": "x"}', '{"pid": "1", "sessionId": "x"}',
+                 '{"pid": true, "sessionId": "x"}', '{"pid": 0, "sessionId": "x"}', '{"pid": 1, "sessionId": null}'):
+        write(H / "s5/1.json", text)
+        keeps(text)
+    session_file("s5", "1", ended_pid(), "x")
+    for path in (H / "s5/1.json", H / "s5"):
+        mode = path.stat().st_mode
+        path.chmod(0)
+        try:
+            keeps(path)
+        finally:
+            path.chmod(mode)
+    spec["sessions"] = {**good, "folders": ["~/s5/1.json"]}
+    keeps("a file in place of the folder")
+    spec["sessions"] = good
+    out = night(block, daily=False)
+    assert not built(pool / "app-1") and not built(pool / "app-2"), out
+
+
+def test_a_session_opened_after_the_check_keeps_the_build_of_its_slot_up_to_the_delete_in_scan_too():
+    pool, block, phases = waiting_pool("tabs3", 1, 2, 3)
+    block["pools"][0]["claims"]["sessions"] = {"field": "session", "folders": ["~/s6"]}
+    phases(**{f"s{n}": {"phase": "review", "session": f"tab-{n}"} for n in (1, 2, 3)})
+    session_file("s6", "3", os.getpid(), "tab-3")
+    dc.processes = lambda fresh=False: ""
+    real = dc.set_aside
+    with configured(block):
+        dirs = dc.pool_checkouts()
+        offered = dc.pool_builds({d: dc.repo_state(d) for d in dirs}, [], "/", dc.midnight(0), dc.midnight(6), "", "",
+                                 dc.held(dirs, builds=True))
+        assert sorted(Path(i["path"]).name for i in offered) == ["app-1", "app-2"], offered
+        one, two = sorted(dc.idle_builds(dirs, NIGHT, "/")[0], key=lambda i: i["path"])
+        session_file("s6", "1", os.getpid(), "tab-1")
+        assert dc.run_item(one, False) is False and one["kept"] == "its session is open (phase review)", one
+
+        def reopened(paths):
+            done = real(paths)
+            session_file("s6", "2", os.getpid(), "tab-2")
+            return done
+        dc.set_aside = reopened
+        try:
+            assert dc.run_item(two, False) is False and "its session is open" in two["kept"], two
+        finally:
+            dc.set_aside = real
+    assert built(pool / "app-1") and built(pool / "app-2"), "both builds are where they were"
+
+
+TABS = H / ".cache/disk-cleanup/tabs.json"
+
+
+def test_a_cleared_tab_keeps_its_waiting_slot_until_it_closes_or_shows_the_session_of_another_slot():
+    pool, block, phases = waiting_pool("tabs4", *range(1, 10))
+    file = str(H / "tabs4.json")
+    block["pools"][0]["claims"]["sessions"] = {"field": "session", "folders": ["~/s7"]}
+    slots = lambda **more: phases(**{f"s{n}": {"phase": "review", "session": f"chat-{n}", **more.get(f"s{n}", {})}
+                                     for n in range(1, 10)})
+    build = {"phase": "build"}
+    dc.processes = lambda fresh=False: ""
+    A, B = "Mon Dec 21 08:00:00 2026", "Tue Dec 22 09:00:00 2026"
+    remembered = lambda: set(json.loads(TABS.read_text())[file])
+    with open_tabs(1, 2, 3, 5, 7, 8, 9, starts={2: B, 7: A, 8: B}) as (pid, procs):
+        for n in pid:
+            session_file("s7", pid[n], pid[n], f"chat-{n}")
+        slots(s4=build, s6=build)
+        out = night(block, dry_run=True, daily=False)
+        assert not TABS.exists() or file not in json.loads(TABS.read_text()), "a dry run remembers nothing"
+        out = night(block, daily=False)
+        assert all(built(pool / f"app-{n}") for n in range(1, 10)) and "nothing to delete" in out, out
+        assert remembered() == {f"chat-{n}" for n in pid}, "written also when nothing goes, in any phase"
+
+        session_file("s7", pid[1], pid[1], "chat-1 cleared")
+        session_file("s7", pid[2], pid[2], "someone else", B)  # the pid was used again
+        session_file("s7", pid[3], pid[3], "chat-4")  # cleared, then the next ticket was taken in that tab
+        procs[5].kill()
+        procs[5].wait()
+        for n in (7, 8, 9):  # the process runs but no file names it: ps says the same start, another one, nothing
+            (H / f"s7/{pid[n]}.json").unlink()
+        slots(s4=build)
+        before = TABS.read_text()
+        out = night(block, dry_run=True, daily=False)
+        assert out.count("would delete") == 5 and TABS.read_text() == before, out
+        out = night(block, daily=False)
+        assert [n for n in range(1, 10) if not built(pool / f"app-{n}")] == [2, 3, 5, 6, 8], out
+        for n in (1, 7, 9):
+            assert build_line(out, pool / f"app-{n}").endswith(": its tab is still open (phase review)"), (n, out)
+        assert remembered() == {"chat-1", "chat-4", "chat-7", "chat-9"}, remembered()
+
+        session_file("s7", pid[3], pid[3], "chat-4 cleared")
+        slots()
+        with configured(block):
+            live = dc.claimed(builds=True)
+        assert {n for n in range(1, 10) if str(pool / f"app-{n}") in live} == {1, 4, 7, 9}, \
+            "the tab that moved on holds its last slot only, also once cleared again"
+        slots(s1={"session": "chat-new"})
+        out = night(block, daily=False)
+        assert not built(pool / "app-1") and "chat-1" not in remembered(), out
+
+
+def test_a_broken_memory_of_the_tabs_keeps_the_waiting_slots_for_one_run_and_is_written_again():
+    pool, block, phases = waiting_pool("tabs5", 1, 2)
+    file = str(H / "tabs5.json")
+    block["pools"][0]["claims"]["sessions"] = {"field": "session", "folders": ["~/s8"]}
+    phases(s1={"phase": "review", "session": "gone"}, s2="review")
+    dc.processes = lambda fresh=False: ""
+    unsure, note = "cannot tell whether its tab is still open (phase review)", "was broken"
+    for bad in ("{not json", "[]", '{"x": []}', '{"x": {"s": 7}}', '{"x": {"s": [7]}}', '{"x": {"s": ["7", "A"]}}',
+                '{"x": {"s": [true, "A"]}}', '{"x": {"s": [0, "A"]}}', '{"x": {"s": [7, 1]}}'):
+        write(TABS, bad)
+        out = night(block, dry_run=True, daily=False)
+        assert build_line(out, pool / "app-1").endswith(unsure) and note in out, (bad, out)
+        assert out.count("would delete") == 1 and TABS.read_text() == bad, (bad, out)
+    TABS.chmod(0)
+    out = night(block, daily=False)
+    assert built(pool / "app-1") and not built(pool / "app-2") and note in out, out
+    assert isinstance(json.loads(TABS.read_text()), dict), "the run wrote it again"
+    session_file("s8", 1, os.getpid(), "gone")
+    write(pool / "plan.json", json.dumps({"created": time.time(), "items": [], "config": None}))
+    configure = dc.configure
+    dc.configure = lambda path, found: configure(path, block)
+    try:
+        with configured(block), contextlib.redirect_stdout(io.StringIO()):
+            dc.clean(argparse.Namespace(plan=str(pool / "plan.json"), all_safe=True, cat=None, ids=None, dry_run=False))
+    finally:
+        dc.configure = configure
+    assert json.loads(TABS.read_text())[file] == {"gone": [os.getpid(), "Mon Dec 21 08:00:00 2026"]}, "clean updates it too"
+    (H / "s8/1.json").unlink()
+    TABS.unlink()
+    out = night(block, daily=False)
+    assert not built(pool / "app-1") and note not in out, "a missing memory is an empty one"
+
+
+def test_the_start_of_a_process_is_told_in_utc_like_the_session_files_or_not_at_all():
+    said = dc.process_start(os.getpid())
+    age = time.time() - calendar.timegm(time.strptime(said, "%a %b %d %H:%M:%S %Y")) if said else 0
+    assert 0 <= age < 3000, (said, age)
+    assert dc.process_start(ended_pid()) is None
+
+
+PS = "\n".join(f"{pid} {parent} {os.getuid()} {cmd}" for pid, parent, cmd in (
+    (10, 1, "/sdk/adb -L tcp:5037 fork-server server --reply-fd 4"), (11, 1, "/sdk/adb logcat"),
+    (12, 5, "/sdk/adb -L tcp:5037 fork-server server --reply-fd 4"), (13, 1, "/usr/bin/java GradleDaemon"),
+    (14, 1, "zsh -c '/w/app-6/run'")))
+
+
+def lsof(*rows):
+    return "\n".join(f"p{pid}\nc{cmd}\nf{fd}\nn{path}" for pid, cmd, fd, path in rows)
+
+
+def test_the_adb_server_left_with_its_cwd_in_a_checkout_holds_no_build_and_every_other_process_does():
+    blob = dc.process_lines(lsof((10, "adb", "cwd", "/w/app-1"), (11, "adb", "cwd", "/w/app-2"), (12, "adb", "cwd", "/w/app-3"),
+                                 (13, "java", "cwd", "/w/app-4"), (10, "adb", "4", "/w/app-5/build/a.apk"),
+                                 (10, "adb", "cwd", "/w/app-7/build/outputs"), (14, "zsh", "cwd", "/")), PS)
+    builds = {n for n in range(1, 9) if dc.used_by(f"/w/app-{n}", blob, builds=True)}
+    assert builds == {2, 3, 4, 5, 6, 7}, builds
+    assert dc.used_by("/w/app-1", blob), "the checkout as a whole is still held"
+    assert dc.hold("/w/app-4", blob, (), builds=True) == "a running process uses it (java[13])"
+
+
+def test_processes_count_whatever_follows_the_folder_name_and_are_unreadable_when_lsof_sees_too_few():
+    row = lambda text: dc.process_lines(lsof((10, "adb", "cwd", "/"), (11, "adb", "cwd", "/"), (12, "adb", "cwd", "/")),
+                                        PS + f"\n20 1 {os.getuid()} {text}")
+    for text in ('sh -c "cd /w/app-1"', "java -cp /w/app-1:/lib", "make -C /w/app-1/x", "tail /w/app-1"):
+        assert dc.used_by("/w/app-1", row(text)), text
+    for text in ("make -C /w/app-10", "vi /w/app-1.txt", "vi /w/app-1-old/x"):
+        assert not dc.used_by("/w/app-1", row(text)), text
+    assert dc.used_by("/private/tmp/x", row("java -jar /tmp/x/a.jar")), "/tmp is /private/tmp"
+    assert dc.process_lines(lsof((10, "adb", "cwd", "/")), PS) is None, "a sandbox hides the other processes"
+
+
+def test_a_build_copied_in_with_old_dates_counts_as_new():
+    pool, block, phases = waiting_pool("wait4", 1)
+    phases()
+    dc.processes = lambda fresh=False: ""
+    dc.WRITTEN = "mc"
+    try:
+        out = night(block, daily=False)
+    finally:
+        dc.WRITTEN = "m"
+    assert built(pool / "app-1") and "built in the last 8 h" in build_line(out, pool / "app-1"), out
+
+
+def test_a_test_result_opened_or_a_file_deleted_in_a_build_folder_is_no_build():
+    pool, block, phases = waiting_pool("wait10", 1)
+    phases()
+    app = pool / "app-1"
+    write(app / "node_modules/logs/run.xcresult/Info.plist")
+    age(app)
+    write(app / "node_modules/logs/run.xcresult/database.sqlite3")
+    (app / "node_modules/gone").mkdir()
+    dc.processes = lambda fresh=False: ""
+    out = night(block, daily=False)
+    assert not (app / "node_modules").exists(), out
+
+
+def test_only_one_cleanup_runs_at_a_time_and_the_second_one_says_so():
+    pool, block, phases = waiting_pool("wait5", 1)
+    phases()
+    dc.processes = lambda fresh=False: ""
+    plan = TMP / "plan-lock.json"
+    with configured(block):
+        dc.save_plan(plan, dc.number(dc.idle_builds(dc.pool_checkouts(), NIGHT, "/")[0]), argparse.Namespace())
+    ask = argparse.Namespace(plan=str(plan), all_safe=True, cat=None, ids=None, dry_run=False)
+    dc.LOCK.parent.mkdir(parents=True, exist_ok=True)
+    dc._LOCK = None
+    other = subprocess.Popen([sys.executable, "-c", "import fcntl, sys; f = open(sys.argv[1], 'w'); "
+                              "fcntl.flock(f, fcntl.LOCK_EX); print(1, flush=True); sys.stdin.read()", str(dc.LOCK)],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        other.stdout.readline()
+        out = night(block, daily=False)
+        assert built(pool / "app-1") and out.count("\n") == 1 and "another cleanup is running" in out, out
+        try:
+            dc.clean(ask)
+            raise AssertionError("clean ran next to another cleanup")
+        except SystemExit as e:
+            assert "another cleanup is running" in str(e), e
+    finally:
+        other.communicate()
+    assert "✓" in night(block, daily=False) and not built(pool / "app-1")
+
+
+def test_an_hourly_run_with_nothing_to_delete_writes_one_line_and_lists_what_it_keeps_only_when_that_changes():
+    pool, block, phases = waiting_pool("wait6", 1, 2)
+    phases(s1="build", s2="build")
+    dc.processes = lambda fresh=False: ""
+    out = night(block)
+    assert "phase build" in build_line(out, pool / "app-1"), out
+    for _ in range(2):
+        out = night(block, daily=False)
+        assert out.count("\n") == 1 and "nothing to delete · 2 checkouts kept" in out, out
+    os.utime(pool / "app-1/src.js")
+    phases(s2="build")
+    first, second = night(block, daily=False), night(block, daily=False)
+    assert "used" in build_line(first, pool / "app-1") and second.count("\n") == 1, (first, second)
+    assert "last unattended" not in out and dc.last_unattended().startswith("less than an hour ago"), dc.last_unattended()
+
+
+def test_the_last_unattended_run_is_told_in_hours_with_what_the_last_day_freed():
+    now, before = time.time(), dc.NIGHTLY.read_text() if dc.NIGHTLY.exists() else None
+    try:
+        write(dc.NIGHTLY, json.dumps({"at": now - 5.2 * 3600, "freed": 1 << 30}))
+        assert dc.last_unattended() == "5 h ago (freed 1.0 GB in the last 24 h)", "as an older version left it"
+        write(dc.NIGHTLY, json.dumps({"at": now - 50 * 3600, "freed": 0, "runs": []}))
+        assert dc.last_unattended() == "2 days ago (freed 0 B in the last 24 h)", dc.last_unattended()
+        write(dc.NIGHTLY, json.dumps({"at": now - 7200, "freed": 0, "runs": [[now - 90000, 5 << 30], [now - 9000, 2 << 30],
+                                                                             [now - 7200, 0]]}))
+        assert dc.last_unattended() == "2 h ago (freed 2.0 GB in the last 24 h)", dc.last_unattended()
+    finally:
+        dc.NIGHTLY.unlink() if before is None else dc.NIGHTLY.write_text(before)
+
+
+def test_the_log_of_the_unattended_run_loses_its_oldest_lines_past_a_megabyte_and_a_shared_log_none():
+    script, config = Path(dc.__file__), TMP / "log-config.json"
+    dc._LOCK = None  # this process's own lock, from the tests above
+    write(config, json.dumps({"disk_cleanup": {"pools": []}}))
+    for name, trimmed in (("disk-cleanup.log", True), ("cron.log", False)):
+        log = TMP / name
+        log.write_text("".join(f"line {n:07}\n" for n in range(100000)))
+        with open(log, "a") as f:
+            subprocess.run([sys.executable, str(script), "--config", str(config), "nightly"], stdout=f, check=True, cwd="/")
+        text = log.read_text()
+        assert text.startswith("line ") and "line 0099999\n" in text and " free" in text.splitlines()[-1], text[-200:]
+        assert (len(text) < dc.LOG_MAX) is trimmed and ("line 0000000" in text) is not trimmed, (name, len(text))
+
+
+def test_a_dry_run_leaves_no_trace():
+    pool, block, phases = waiting_pool("wait7", 1)
+    phases()
+    dc.processes = lambda fresh=False: ""
+    cache = dc.STATE.parent
+    look = lambda: {str(p): (p.stat().st_mtime_ns, p.stat().st_size) for p in [cache, *cache.rglob("*")]}
+    before = look()
+    assert "would delete" in night(block, dry_run=True) and look() == before
+
+
+def test_the_once_a_day_part_leaves_worktrees_and_kap_recordings_and_db_copies_to_one_run_a_day():
+    root, bare = bare_pool("dpool")
+    tree = slot(bare, "app-1")
+    raw = KAP / ("9" * 32 + ".mp4")
+    write(raw)
+    age(raw)
+    for name in ("one", "two"):
+        write(H / "phones/p1/db" / name / "x")
+        age(H / "phones/p1/db" / name)
+    dc.processes = lambda fresh=False: ""
+    block = {"pools": [{"root": "~/dpool", "checkouts": ["app-*"], "nightly_delete_days": 7}],
+             "phone_db_copies": "~/phones/*/db"}
+    dc.record_run(dc.NIGHTLY, 0, daily_at=time.time())
+    out = night(block, daily=False)
+    assert tree.exists() and raw.exists() and (H / "phones/p1/db/one").exists(), out
+    dc.record_run(dc.NIGHTLY, 0, daily_at=time.time() - 2 * dc.DAY)
+    out = night(block, daily=False)
+    assert not tree.exists() and not raw.exists() and not (H / "phones/p1/db/one").exists(), out
+    assert (H / "phones/p1/db/two").exists() and dc.read_run(dc.NIGHTLY)["daily_at"] > time.time() - 60, out
+    struck = dc.midnight() + dc.DAILY_HOUR * 3600
+    struck -= 0 if time.time() >= struck else dc.DAY
+    assert dc.daily_due(struck - 60) and not dc.daily_due(struck + 60) and dc.daily_due(0)
+
+
+def derived_data(name, workspace=None, days=30.0):
+    import datetime
+    import plistlib
+    d = dc.DERIVED / name
+    write(d / "Build/x.o")
+    if workspace:
+        used = datetime.datetime.fromtimestamp(time.time() - days * dc.DAY, datetime.timezone.utc).replace(tzinfo=None)
+        (d / "info.plist").write_bytes(plistlib.dumps({"WorkspacePath": str(workspace), "LastAccessedDate": used}))
+    age(d, time.time() - days * dc.DAY)
+    return d
+
+
+def test_derived_data_goes_with_its_slots_build_or_when_unused_and_never_while_something_writes_in_it():
+    pool, block, phases = waiting_pool("wait8", 1, 2, 3)
+    phases(s1="review", s2="build", s3="review")
+    for n in (1, 2, 3):
+        write(pool / f"app-{n}/ios/App.xcodeproj/x")
+        age(pool / f"app-{n}")
+        subprocess.run(["git", "-C", str(pool / f"app-{n}"), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(pool / f"app-{n}"), "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm", "x"],
+                       check=True, env={**os.environ, "GIT_COMMITTER_DATE": "%d +0000" % OLD})
+        subprocess.run(["git", "-C", str(pool / f"app-{n}"), "update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
+        age(pool / f"app-{n}")
+    os.utime(pool / "app-3/src.js")  # in use, so its build stays, and with it its DerivedData
+    ws = lambda n: pool / f"app-{n}/ios/App.xcodeproj"
+    waits, taken, active = (derived_data(f"App-{n}", ws(n), 1 if n == 1 else 30) for n in (1, 2, 3))
+    gone = derived_data("Gone", H / "nowhere/x")
+    shared, stale = derived_data("ModuleCache.noindex"), derived_data("Old.noindex")
+    write(shared / "deep/new.pcm")
+    os.utime(shared, (OLD, OLD))
+    building = derived_data("Building", H / "nowhere/y")
+    write(building / "Build/new.o")
+    dc.processes = lambda fresh=False: ""
+    try:
+        out = night(block, daily=False)
+        assert not built(pool / "app-1") and not waits.exists() and not gone.exists() and not stale.exists(), out
+        assert taken.exists() and active.exists() and shared.exists() and building.exists(), out
+        back = derived_data("Back", H / "comes-back/x")
+        item = next(i for i in dc.derived_items(7) if i["path"] == str(back))
+        write(H / "comes-back/x/f")
+        assert dc.recheck(item) == "its project is back" and back.exists()
+    finally:
+        shutil.rmtree(dc.DERIVED)
+
+
+def test_scan_puts_a_waiting_slots_build_among_the_ones_to_delete_and_clean_checks_its_phase_again():
+    pool, block, phases = waiting_pool("wait9", 1, 2)
+    phases(s1="review", s2="build")
+    dc.processes = lambda fresh=False: ""
+    with configured(block):
+        dirs = dc.pool_checkouts()
+        items = dc.pool_builds({d: dc.repo_state(d) for d in dirs}, [], "/", dc.midnight(0), dc.midnight(6), "clean", "dirty",
+                               dc.held(dirs, builds=True))
+        assert [i["path"] for i in items] == [str(pool / "app-1")] and "phase review" in items[0]["reason"], items
+        assert dc.recheck(items[0]) is None
+        phases(s1="build")
+        assert dc.recheck(items[0]) == "a session claimed it (phase build)"
+
+
+# ---- temp folders
+
+def gradle_module(d, ts=OLD):
+    write(d / "build.gradle.kts")
+    write(d / "build/classes/A.class", "x" * 9000)
+    age(d, ts)
+    return d / "build"
+
+
+def temp_scan(hours=24):
+    """The temp rows by path, and the note."""
+    dc.MIN_SIZE = 0
+    items, note = dc.temp_items(hours)
+    return {i["path"]: i for i in dc.number(items)}, note
+
+
+def temp_clean(rows, **pick):
+    plan, out = TMP / "plan-temp.json", io.StringIO()
+    with open(plan, "w") as f:
+        json.dump({"created": time.time(), "config": None, "args": {}, "items": list(rows.values())}, f)
+    with contextlib.redirect_stdout(out):
+        dc.clean(argparse.Namespace(**{"plan": str(plan), "all_safe": False, "cat": None, "ids": None, "dry_run": False, **pick}))
+    return out.getvalue()
+
+
+@contextlib.contextmanager
+def temp_world():
+    """An empty /tmp and user temp dir, and no process."""
+    shutil.rmtree(dc.TMP_DIR)
+    dc.TMP_DIR.mkdir()
+    for p in list(KAP.iterdir()):
+        shutil.rmtree(p) if p.is_dir() else p.unlink()
+    dc.processes = lambda fresh=False: ""
+    yield dc.TMP_DIR, KAP
+
+
+def test_builds_left_in_temp_folders_are_offered_with_who_left_them_and_only_they_go():
+    with temp_world() as (tmp, user):
+        session = tmp / "claude-501/s/123456/scratchpad"
+        one = gradle_module(session / "proj-77-fix/app")
+        two = gradle_module(session / "proj-77-fix/lib", time.time() - 2 * dc.DAY)
+        write(session / "run.log")
+        write(session / "fix.patch")
+        old_layout = gradle_module(tmp / "claude-501/-Users-me-work/0a1b2c/scratchpad/app")
+        command = gradle_module(tmp / "claude-501/pr42-check")
+        tool = gradle_module(user / "tool.AbC123/src")
+        derived = user / "review-pr7/dd"
+        write(derived / "Build/Products/x.o")
+        write(derived / "info.plist")
+        write(derived / "Logs/Test/run.xcresult/Info.plist")
+        write(user / "web/package.json", "{}")
+        write(user / "web/node_modules/p/fix.patch")
+        write(user / "venv1/pyvenv.cfg")
+        write(user / "venv1/bin/python")
+        write(user / "cache1/CACHEDIR.TAG", dc.CACHE_TAG + "\n# a tool's")
+        write(user / "cache1/a/b")
+        for p in (user / "review-pr7", user / "web", user / "venv1", user / "cache1"):
+            age(p)
+        rows, note = temp_scan()
+        why = {os.path.relpath(p, TMP): r["reason"] for p, r in rows.items()}
+        proj = rows[str(session / "proj-77-fix")]
+        assert sorted(proj["paths"]) == [str(one), str(two)] and proj["auto"], rows
+        assert "left by Claude session 123456, proj-77" in proj["reason"] and "last used 2 days ago" in proj["reason"], proj
+        assert "left by Claude session 0a1b2c" in rows[str(old_layout)]["reason"], why
+        assert "left by pr42-check (a Claude session's command)" in rows[str(command)]["reason"], why
+        assert "left by tool.AbC123" in rows[str(tool)]["reason"], why
+        assert sorted(rows[str(derived)]["paths"]) == [str(derived / "Build"), str(derived / "info.plist")], rows
+        assert {str(user / n) for n in ("web/node_modules", "venv1", "cache1")} <= set(rows) and note == "", rows
+        out = temp_clean(rows, all_safe=True)
+        left = sorted(str(p.relative_to(TMP)) for r in (tmp, user) for p in r.rglob("*") if p.is_file())
+        assert left == sorted(["slash-tmp/claude-501/s/123456/scratchpad/" + n for n in
+                               ("proj-77-fix/app/build.gradle.kts", "proj-77-fix/lib/build.gradle.kts", "run.log", "fix.patch")]
+                              + ["slash-tmp/claude-501/-Users-me-work/0a1b2c/scratchpad/app/build.gradle.kts",
+                                 "slash-tmp/claude-501/pr42-check/build.gradle.kts", "kap-temp/tool.AbC123/src/build.gradle.kts",
+                                 "kap-temp/review-pr7/dd/Logs/Test/run.xcresult/Info.plist", "kap-temp/web/package.json"]), (left, out)
+
+
+def test_a_tool_pointed_at_a_folder_with_other_files_loses_only_what_the_tool_wrote():
+    with temp_world() as (tmp, _):
+        for name, theirs in (("swift", ["workspace-state.json", "checkouts/A/a.swift", "arm64-apple-macosx/debug/x.o"]),
+                             ("xcode", ["info.plist", "Build/x.o", "ModuleCache.noindex/m.pcm"])):
+            for f in (*theirs, "notes.md", "run.log", "Sources/main.swift", "result.xcresult/Info.plist"):
+                write(tmp / name / f)
+        write(tmp / "no-build/build/notes.txt")  # a folder that only has the name
+        write(tmp / "no-build/build.gradle")
+        write(tmp / "my-node/node_modules/mine.js")  # no package.json: nothing brings it back
+        write(tmp / "env/pyvenv.cfg")
+        write(tmp / "env/project.py")
+        write(tmp / "tagged/CACHEDIR.TAG", "not a cache")
+        age(tmp)
+        rows, _ = temp_scan()
+        assert sorted(rows) == [str(tmp / "swift"), str(tmp / "xcode")], rows
+        temp_clean(rows, all_safe=True)
+        for name in ("swift", "xcode"):
+            assert sorted(os.listdir(tmp / name)) == ["Sources", "notes.md", "result.xcresult", "run.log"], os.listdir(tmp / name)
+
+
+def test_a_temp_build_written_in_a_day_or_in_use_or_tracked_or_protected_is_not_offered_and_a_busy_folder_goes_by_number():
+    with temp_world() as (tmp, _):
+        gradle_module(tmp / "fresh/app", time.time() - 3 * 3600)
+        used = gradle_module(tmp / "used/app")
+        near = gradle_module(tmp / "near/app")
+        gradle_module(tmp / "protected/app")
+        write(tmp / "protected" / dc.KEEP, "")
+        gradle_module(tmp / "deep/app")
+        write(tmp / "deep/app/build/classes" / dc.KEEP, "")
+        age(tmp / "deep")
+        copy, g = repo("copy", tmp / "tracked")
+        gradle_module(copy)
+        g("add", "-f", "build/classes/A.class")
+        g("commit", "-qm", "vendored")
+        age(copy)
+        (tmp / "link").symlink_to(near.parent)
+        dc.processes = lambda fresh=False: f"java[5] {used}/x\nzsh[6] {tmp}/near"
+        rows, note = temp_scan()
+        assert sorted(p for p, r in rows.items() if not r.get("copy")) == [str(near)], rows
+        assert not rows[str(near)]["auto"] and "⚠ only by number" in rows[str(near)]["reason"], rows
+        assert "zsh[6]" in rows[str(near)]["reason"], rows
+        assert note == "build folders not offered: 1 written in the last 24 h, 1 in use", note
+
+
+def test_clean_leaves_a_temp_build_that_was_written_or_opened_after_the_scan_and_nothing_outside_the_temp_folders():
+    with temp_world() as (tmp, _):
+        written, opened, free = (gradle_module(tmp / n / "app") for n in ("written", "opened", "free"))
+        home_build = gradle_module(H / "code-like/app")
+        rows, _ = temp_scan()
+        assert len(rows) == 3, rows
+        write(written / "classes/B.class")
+        dc.processes = lambda fresh=False: f"java[5] {opened}/x"
+        rows["bad"] = {**rows[str(free)], "id": 9, "path": str(home_build), "paths": [str(home_build)]}
+        rows["worse"] = {**rows[str(free)], "id": 10, "path": str(tmp / "opened"), "paths": [str(opened.parent)]}
+        out = temp_clean(rows, all_safe=True)
+        assert written.exists() and opened.exists() and home_build.exists() and not free.exists(), out
+        assert out.count("outside its category's fence") == 2 and "java[5]" in out, out
+
+
+def test_a_whole_repo_copy_in_temp_goes_only_by_number_and_says_what_would_be_lost():
+    with temp_world() as (tmp, _):
+        clone = pushed("clone", tmp / "a")
+        build = gradle_module(clone / "app")
+        g = lambda *a: subprocess.run(["git", "-C", str(clone), "-c", "user.name=t", "-c", "user.email=t@e", *a], check=True)
+        write(clone / ".gitignore", "node_modules/\nbuild/\n")
+        g("commit", "-qam", "ignore build")
+        write(clone / "new.js")
+        write(clone / "sources", "x")
+        bare_archive = tmp / "b/export"
+        for f in (".gitignore", "package.json", "src/a.js"):
+            write(bare_archive / f)
+        root, bare = bare_pool("tpool")
+        other = slot(bare, "app-stays")
+        tree = tmp / "c/tree"
+        tree.parent.mkdir()
+        gitc(bare, "worktree", "add", "-q", "--detach", str(tree), "HEAD")
+        fake = tmp / "d/fake"  # rsync of a worktree: its .git names the original
+        shutil.copytree(other, fake)
+        for p in (clone, bare_archive, fake):
+            age(p)
+        idle(tree)
+        rows, _ = temp_scan()
+        copies = {p: r for p, r in rows.items() if r.get("copy")}
+        assert sorted(copies) == sorted(map(str, (clone, bare_archive, tree, fake))), rows
+        assert not any(r["auto"] or "⚠ only by number" not in r["reason"] for r in copies.values()), copies
+        assert "it would lose: 3 modified or untracked files, 1 commits only here" in rows[str(clone)]["reason"], rows[str(clone)]
+        assert "it has no .git" in rows[str(bare_archive)]["reason"], copies
+        copy_of_day_before = Path(shutil.copytree(bare_archive, tmp / "e/export"))
+        age(copy_of_day_before)
+        assert "no file in it was written after the copy" in dc.edited(copy_of_day_before)
+        write(copy_of_day_before / "src/mine.js")
+        write(copy_of_day_before / "build/out.js")
+        assert dc.edited(copy_of_day_before).endswith("would lose 1 files written after the copy: src/mine.js")
+        shutil.rmtree(tmp / "e")
+        assert "git has everything elsewhere" in rows[str(tree)]["reason"], copies
+        assert "its .git is another checkout's" in rows[str(fake)]["reason"], copies
+        assert rows[str(clone / "node_modules")]["auto"] if str(clone / "node_modules") in rows else build.exists()
+        temp_clean(rows, all_safe=True)
+        assert all(Path(p).exists() for p in copies), "never with --all-safe"
+        write(bare_archive / "src/b.js")
+        out = temp_clean(copies, ids=",".join(str(r["id"]) for r in copies.values()))
+        assert not clone.exists() and not tree.exists() and not fake.exists() and bare_archive.exists(), out
+        assert not (bare / "worktrees/tree").exists() and other.exists() and (bare / "worktrees/app-stays").exists(), out
+        assert gitc(other, "status", "--porcelain") == "", "the checkout the copy was made from is whole"
+
+
+def test_the_unattended_run_leaves_a_build_in_temp_alone_and_does_not_mention_it():
+    with temp_world() as (tmp, user):
+        builds = [gradle_module(tmp / "claude-501/s/99/scratchpad/app"), gradle_module(user / "left/app")]
+        assert len(temp_scan()[0]) == 2
+        for dry in (True, False):
+            out = night({"temp_roots": ["~/scratch"]}, dry_run=dry)
+            assert all(b.exists() for b in builds) and "scratchpad" not in out and "left" not in out, out
+
+
+def test_the_config_can_add_temp_roots_but_none_that_holds_the_home_folder():
+    with temp_world(), configured({"temp_roots": ["~/scratch", "/", "~", 7, "~/missing"]}):
+        build = gradle_module(H / "scratch/x/app")
+        assert dc.temp_roots() == [KAP, dc.TMP_DIR, H / "scratch"], dc.temp_roots()
+        rows, _ = temp_scan()
+        assert list(rows) == [str(build)] and dc.fenced(rows[str(build)]), rows
+    assert not dc.fenced(rows[str(build)]), "without the config it is no temp folder"
+
+
+def test_build_output_clears_one_checkout_now_and_never_one_someone_works_in_or_claimed():
+    pool, block, phases = waiting_pool("asked", 1, 2, 3, 4, 5)
+    phases(s2="build")
+    app = lambda n: pool / f"app-{n}"
+    write(app(3) / "notes.txt")
+    write(app(1) / "node_modules/pkg/new.js")  # built a moment ago, by the caller
+    mine, other = derived_data("Mine", app(1) / "src.js", 1), derived_data("Other", app(4) / "src.js", 30)
+    dc.processes = lambda fresh=False: f"java[9] {app(4)}/node_modules/pkg/index.js"
+
+    def ask(d, dry_run=False):
+        out = io.StringIO()
+        with configured(block), contextlib.redirect_stdout(out):
+            try:
+                dc.build_output(argparse.Namespace(checkout=str(d), dry_run=dry_run))
+            except SystemExit as e:
+                return e.code, out.getvalue()
+            finally:
+                dc._LOCK = None
+                dc.CALLERS.clear()
+    try:
+        assert ask(app(1), dry_run=True)[0] == 0 and built(app(1)) and mine.exists()
+        code, out = ask(app(1))
+        assert code == 0 and not built(app(1)) and not mine.exists(), out
+        assert (app(1) / "src.js").is_file() and (app(1) / ".git/HEAD").is_file() and other.exists(), out
+        assert ask(app(1)) == (0, f"{dc.short(app(1))}: no build output\n")
+        for n, why in ((2, "a session claimed it"), (3, "uncommitted changes")):
+            code, out = ask(app(n))
+            assert why in str(code) and built(app(n)), (n, code, out)
+        code, out = ask(app(4))
+        assert code == 1 and "a running process uses it (java[9])" in out and built(app(4)) and other.exists(), out
+        assert "not the top folder of a git checkout" in ask(app(5) / "node_modules")[0] and built(app(5))
+        block = {"pools": [{"root": "~/asked", "checkouts": ["app-*"], "claims": "claims.json"}]}
+        for pid, code in ((1, "a session claimed it"), (os.getpid(), "0")):
+            (pool / "claims.json").write_text(json.dumps({str(app(5)): {"pid": pid}}))
+            assert code in str(ask(app(5))[0]) and built(app(5)) == (pid == 1), pid
+    finally:
+        shutil.rmtree(dc.DERIVED)
+
+
+def test_the_session_that_asks_for_a_checkouts_build_output_does_not_hold_it_and_every_other_process_does():
+    uid = os.getuid()
+    files = "p7\ncclaude\nf9\nn/w/app/.claude/log\np8\ncjava\nfcwd\nn/w/app\n"
+    ps = f"7 1 {uid} claude --dir /w/app\n8 7 {uid} java -jar x\n"
+    assert dc.used_by("/w/app", dc.process_lines(files, ps)).startswith("claude[7]")
+    dc.CALLERS.add("7")
+    try:
+        assert dc.used_by("/w/app", dc.process_lines(files, ps)) == "java[8] /w/app"
+    finally:
+        dc.CALLERS.clear()
+    assert str(os.getppid()) in dc.callers() and str(os.getpid()) in dc.callers() and "1" not in dc.callers()
 
 
 if __name__ == "__main__":
