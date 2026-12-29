@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs a sub-task on Codex (codex exec) and prints only its final message; the rest goes to the log.
-# Usage: sub-codex.sh [--full] [--search] [--fast] [--important] [--needs-codex] [--force-folder] [--cd DIR] [--confined DIR] [--model M] [--effort E] [--name N] (--file PROMPT.md ["parameters"] | "prompt")
+# Usage: sub-codex.sh [--full] [--search] [--gif] [--fast] [--important] [--needs-codex] [--force-folder] [--cd DIR] [--confined DIR] [--model M] [--effort E] [--name N] (--file PROMPT.md ["parameters"] | "prompt")
 #        sub-codex.sh --send NAME|LOG [--file MSG.md] ["message"]   message to a run: queued while it runs, else it resumes it
 #        sub-codex.sh --inbox BASE                                  the run's side: prints the messages it has not read
 
@@ -14,6 +14,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --full)  sandbox=danger-full-access; shift ;;
     --search) extra+=(-c web_search=live); shift ;;
+    --gif)    extra+=(-c features.image_generation_animation=true); shift ;;
     --fast)   fast=yes; shift ;;
     --important) important=yes; shift ;;
     --needs-codex) needs_codex=yes; shift ;;
@@ -33,7 +34,7 @@ while [ $# -gt 0 ]; do
 done
 task="$*"
 if [ -n "$confined" ] && { [ "$sandbox" != workspace-write ] || [ ${#extra[@]} -gt 0 ]; }; then
-  echo "--confined does not go with --full or --search" >&2; exit 2
+  echo "--confined does not go with --full, --search or --gif" >&2; exit 2
 fi
 out="${TMPDIR:-/tmp}/sub-codex"
 # prefer the Codex app's daemon binary, which updates itself (new models arrive with it); else codex on PATH

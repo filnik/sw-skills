@@ -36,6 +36,8 @@ check "refused: codex not started" "$(ls "$tmp" | grep -c '^args-')" 0
 run --cd "$HOME/work/app" --confined "$tmp/none" "read it"; check "missing folder: refused" $? 2
 run --cd "$HOME/work/app" --confined "$tmp/notes" --full "read it"; check "with --full: refused" $? 2
 run --cd "$HOME/work/app" --search --confined "$tmp/notes" "read it"; check "with --search: refused" $? 2
+run --cd "$HOME/work/app" --gif --confined "$tmp/notes" "read it"; check "with --gif: refused" $? 2
+run --cd "$HOME/work/app" --gif "draw it"; check "--gif: the image tool may animate" "$(has 0 features.image_generation_animation=true)" 1
 run --cd "$HOME/work/app" --confined; check "without its folder: refused" $? 2
 
 confined() { # $1 call, $2 name: what every call of a confined run must carry

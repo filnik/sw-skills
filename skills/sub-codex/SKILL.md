@@ -159,13 +159,15 @@ Options:
   config's `folders`, or the script exits 4.
 - `--confined DIR`: `--cd` still decides whether Codex may run, but the run works in DIR and writes only there (not in
   the temp dirs either), with no network and none of the user's Codex settings (connectors, plugins, command rules). For
-  a prompt that holds text written by others, such as a PR's diff. Not with `--full` or `--search`.
+  a prompt that holds text written by others, such as a PR's diff. Not with `--full`, `--search` or `--gif`.
 - `--force-folder`: skip the `folders` check (the folder must still exist). Only on the user's explicit request to
   force Codex outside the allowed folders.
 - `--full`: no Codex sandbox. Needed for Gradle and xcodebuild (they write `~/.gradle`, `~/.konan` and
   DerivedData), for the phones (adb, usbmuxd) and for files outside `--cd`. Without it Codex runs workspace-write:
   it writes only in `--cd` and the temp dirs, with network.
 - `--search`: live web search (`web_search=live`); without it Codex has only the cached index.
+- `--gif`: Codex's image tool can also make animated GIFs in this run (a feature OpenAI still marks as under
+  development; at most 16 frames of about 312-352 px). Still images need no option. Used by `create-image` and `create-video`.
 - Service tier, chosen by the script: it reads Codex's weekly usage from the last session in `~/.codex/sessions`
   and runs on the fast tier (`service_tier=fast`: quicker, but it uses up Codex's quota faster) up to
   `FAST_ALWAYS` (70%, in `quota-route.py`). Above that it stays fast while, at this week's pace, Codex reaches its

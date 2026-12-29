@@ -29,6 +29,8 @@ reading the history, checking production crashes, and knowing where you are.
 | `/dev:tested` | Says whether the current PR was tested on the real phones: which check passed on which phone and build, the phones still missing, and whether it needs one phone, two at once or both Android and iOS. Reads the `device-test` ledger and the conversation. | nothing |
 | `/dev:sub-codex` | Hands a well-scoped sub-task to the Codex CLI (`codex exec`) and brings back only its final summary, so the work is paid from the Codex quota. A prompt hook routes medium tasks between Codex and Claude agents by each side's weekly usage. | what the task asks, never git |
 | `/dev:mobile-design` | Designs mobile screens and flows as a claude.ai Design canvas, laid out the same way every time: Codex writes the brief from the request and the app's code, `artifact-maker` draws on the project's design system with shared mobile rules (platform conventions, states, worst-case data, variants), Codex reviews the artboards and, on request, writes the handoff spec for the code. Rules adapted from Impeccable, Emil Kowalski's skills and Fusengine (see its `NOTICE.md`). | a private canvas |
+| `/dev:create-image` | Makes or edits pictures, icons and small GIFs: free with Codex first, one picture per direction in its real place, then Higgsfield only for what Codex cannot give. | picture files; credits after the quote |
+| `/dev:create-video` | Makes short videos and their sound on Higgsfield: a free storyboard, one cheap draft of the hardest shot, full quality only for the draft you chose, with its movement kept. Quotes every paid step, never pays twice for a take, logs what was used and what was thrown away. | video files; credits after the quote |
 
 And three agents, which the skills spawn (`dev:<name>` once the plugin is installed):
 
@@ -85,7 +87,8 @@ script in `my-prs` when it is there.
 To try the plugin from a clone without installing it: `claude --plugin-dir .`.
 
 Requirements: `git`, the [GitHub CLI](https://cli.github.com) logged in (`gh auth login`), `python3` 3.9+, `bash`.
-No other dependencies.
+No other dependencies, but for `create-image` and `create-video`: the [Higgsfield CLI](https://github.com/higgsfield-ai/cli)
+signed in, for the paid takes, and `ffmpeg`.
 
 ## Use the skills without installing
 
@@ -100,7 +103,7 @@ ln -s "$repo/agents/<name>.md" ~/.claude/agents/<name>.md
 A linked skill keeps its bare name, `/<name>` (and the agent `<name>`). The plugin install namespaces them instead,
 as `/dev:<name>` and `dev:<name>`; with both you get both.
 
-`review-codex`, `tested`, `sub-codex`, `mobile-design` and `pr-assist` call their scripts, or each other's, through
+`review-codex`, `tested`, `sub-codex`, `mobile-design`, `pr-assist` and `create-image` call their scripts, or each other's, through
 `~/.claude/skills/<name>/…` paths, so they need the link (or a copy) there. What they need outside the repo (settings
 lines, a hook, a statusline file, a device-test pack) and how to recreate it is in "Setting up sub-codex" and "What
 review-codex and tested need outside the repo" below.
@@ -393,7 +396,7 @@ Both skills are instructions plus, for `tested`, one script. What they call live
    path. With the plugin installed, link them too; from a clone, the links are the install:
 
        repo=~/path/to/sw-skills
-       for s in review-codex tested sub-codex device-test mobile-design pr-assist; do ln -s "$repo/skills/$s" ~/.claude/skills/$s; done
+       for s in review-codex tested sub-codex device-test mobile-design pr-assist create-image create-video; do ln -s "$repo/skills/$s" ~/.claude/skills/$s; done
        ln -s "$repo/agents/device-tester.md" ~/.claude/agents/device-tester.md
 
    `review-codex` reads ClickUp tickets through `pick`'s script as `<skill dir>/../pick/scripts/clickup.py`, and clears
@@ -526,6 +529,8 @@ skills/sub-codex/scripts/sub-codex.sh      runs codex exec, or hands the task to
 skills/sub-codex/scripts/quota-route.py    the Codex or Claude route and the tier, from both weekly quotas (Python, stdlib only)
 skills/sub-codex/scripts/test-*            sub-codex's own tests
 skills/sub-codex/examples/statusline-limits.py  a statusline that saves Claude's limits for the quota hook
+shared/media.py                            quotes, runs, checks and logs Higgsfield takes for create-image and create-video (Python, stdlib only)
+shared/media-models.md                     which model for which need, and how to write its prompt
 shared/project_config.py                   the project config, the playbook and its sections (Python, stdlib only)
 agents/device-tester.md                    the agent that runs device-test plans
 agents/sub-claude.md                       the Claude worker for delegated sub-tasks
