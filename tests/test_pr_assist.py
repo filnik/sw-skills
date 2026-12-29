@@ -17,6 +17,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from urllib.parse import unquote as url_unquote
 
 path = Path(__file__).resolve().parents[1] / "skills" / "pr-assist" / "scripts" / "pr_assist.py"
 spec = importlib.util.spec_from_file_location("pr_assist", path)
@@ -31,8 +32,8 @@ for opener in ("open", "xdg-open"):
     (OPENERS / opener).chmod(0o755)
 os.environ["PATH"] = f"{OPENERS}{os.pathsep}{os.environ['PATH']}"
 
-REAL_RUN = m.run
-RULES = {"tests": None, "noise": None, "keep": None}
+REAL_RUN, REAL_BYTES = m.run, m.run_bytes
+RULES = {"tests": None, "noise": None, "keep": None, "screenshots": None}
 PR = {"number": 7, "title": "Queue uploads", "url": "https://github.com/acme/app/pull/7", "author": {"login": "sam"},
       "body": "Uploads wait for a connection.", "headRefOid": "a" * 40, "baseRefOid": "b" * 40, "baseRefName": "main"}
 LOGIC = "class UploadQueue {\n" + "".join(f"    val step{i} = {i}\n" for i in range(1, 40)) + "}\n"
@@ -757,6 +758,7 @@ def test_what_others_wrote_cannot_run_in_the_page():
         digest = base64.b64encode(hashlib.sha256(body.encode()).digest()).decode()
         assert f"{tag}-src 'sha256-{digest}'" in policy, (tag, policy)
     assert "default-src 'none'" in policy and "unsafe" not in policy, policy
+    assert re.findall(r"img-src ([^;]*)", policy) == ["data:"], policy
     assert not re.search(r'\sstyle="|\son\w+="', page), "the policy would block an inline style or handler"
 
 
@@ -834,7 +836,7 @@ def test_a_broken_state_says_to_run_prepare_again():
     for broken in ("", "{", "[]", "{}", *(without(k) for k in ("repo", "head", "files", "skipped", "language")),
                    {**state, "files": [{"id": "F1"}]}, {**state, "files": ["x"]},
                    {**state, "files": [{**state["files"][0], "role": "none"}]}, {**state, "language": ["it"]},
-                   {**state, "skipped": [{}]}):
+                   {**state, "skipped": [{}]}, {**state, "screenshots": None}, {**state, "screenshots": [{"path": "a.png"}]}):
         (work / "state.json").write_text(broken if isinstance(broken, str) else json.dumps(broken), encoding="utf-8")
         rc, out = call(["build", "--work", str(work)])
         assert rc == 2 and "is missing or broken: run prepare first" in out, (broken, rc, out)
@@ -861,6 +863,7 @@ def test_wrong_arguments_and_wrong_config_stop_before_gh():
         rc, out = call(argv)
         assert rc == 2, (argv, rc, out)
     for block in ({"language": "fr"}, {"language": ["it"]}, {"language": {}}, {"tests": "^x"}, {"noise": ["("]}, ["x"],
+                  {"screenshots": "^docs/"}, {"screenshots": ["("]},
                   {"open": "false"}, {"open": 0}, {"open": None}):
         m.project_config = lambda start=None: {"pr_assist": block}
         rc, out = call(["prepare", "7", "--work", work])
@@ -912,6 +915,272 @@ def test_a_checkout_without_the_commits_falls_back_to_github_and_says_so():
         answers["diff"] = (1, "", "HTTP 406: diff exceeded the maximum")
         rc, out = call(["prepare", "7", "--work", str(work), "--checkout", str(repo)])
         assert rc == 3 and why in out and "Run it again with --checkout" in out, (rc, out)
+
+
+# ---- the screenshots
+
+def png(seed: str, size: int = 200, width: int = 30, height: int = 60) -> bytes:
+    head = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + width.to_bytes(4, "big") + height.to_bytes(4, "big")
+    return head + seed.encode().ljust(size - len(head), b".")
+
+
+def image(name: str, status: str = "changed", old: str = "") -> str:
+    """What git prints for a binary file. `moved`: only renamed; `renamed`: with other content too."""
+    before, after = "/dev/null" if status == "new" else f"a/{old or name}", "/dev/null" if status == "deleted" else f"b/{name}"
+    return (f"diff --git a/{old or name} b/{name}\n"
+            + {"new": "new file mode 100644\n", "deleted": "deleted file mode 100644\n"}.get(status, "")
+            + (f"similarity index 90%\nrename from {old}\nrename to {name}\n" if old else "")
+            + (f"index 1111111..2222222 100644\nBinary files {before} and {after} differ\n" if status != "moved" else ""))
+
+
+FORK = "f" * 40   # the merge base; PR["baseRefOid"] is the tip of the base branch
+
+
+def pictured(text: str, files: dict, config=None, fork: str = FORK) -> tuple[str, dict, dict, list, Path]:
+    """(output of prepare and build, state, the page's data, the (commit, path) asked to GitHub, work folder) for a PR
+    whose images are `files`, {(commit, path): bytes}; what is not there is a 404. `fork` "": no merge base."""
+    asked = []
+
+    def run(cmd, cwd):
+        if cmd[1] == "pr":
+            return 0, json.dumps(PR) if cmd[2] == "view" else text, ""
+        assert f"repos/acme/app/compare/{'b' * 40}...{'a' * 40}?per_page=1" in cmd, cmd
+        return (0, fork + "\n", "") if fork else (1, "", "HTTP 502")
+
+    def run_bytes(cmd, cwd, seconds=180):
+        where, ref = cmd[-1].removeprefix("repos/acme/app/contents/").split("?ref=")
+        asked.append((ref, url_unquote(where)))
+        data = files.get(asked[-1])
+        if data is TimeoutError:
+            raise m.Stop(1, "gh: no answer in 30 seconds")
+        return (0, data, "") if data is not None else (1, b"", "HTTP 404: Not Found")
+
+    fresh_cache()
+    m.run, m.run_bytes, m.project_config = run, run_bytes, lambda start=None: {"pr_assist": config or {}}
+    work = Path(tempfile.mkdtemp())
+    try:
+        rc, first = call(["prepare", "7", "--work", str(work)])
+        m.run_bytes = m.run = lambda *a: (_ for _ in ()).throw(AssertionError("build needs no network"))
+        built, second, data, _ = build(work)
+    finally:
+        m.run_bytes = REAL_BYTES
+    assert rc == built == 0, first + second
+    return first + second, json.loads((work / "state.json").read_text(encoding="utf-8")), data, asked, work
+
+
+def shown(data: dict) -> list:
+    """(label, path, the bytes of its images) of every screenshot on the page, in order."""
+    images = [base64.b64decode(i["src"].split(",")[1]) for i in data["screenshots"]["images"]]
+    return [(s["label"], s["path"], [images[i] for i in s["images"]]) for g in data["screenshots"]["groups"] for s in g["shots"]]
+
+
+def named(data: dict) -> list:
+    return [(s["why"], s["path"]) for s in data["screenshots"]["named"]]
+
+
+def test_a_screenshot_is_an_image_in_a_folder_named_for_them():
+    for p in ("Screenshots/android/home/Home - empty, dark (Large font).png", "app/src/test/snapshots/images/a.PNG",
+              "web/__image_snapshots__/a-1.png", "ios/AppTests/__Snapshots__/HomeTests/a.1.png", "test/goldens/a.png",
+              "e2e/login.spec.ts-snapshots/home-linux.png", "fastlane/metadata/en-US/images/phoneScreenshots/1.jpg",
+              "app/src/screenshotTestDebug/reference/a.png", "docs/assets/screen-shots/a.webp", "ui/ScreenShots26/a.gif",
+              "tests/golden_images/a.jpeg", "visual/baseline/a.png", "visual/BASELINES/a.png"):
+        assert m.is_screenshot(p, RULES), p
+    for p in ("app/res/drawable-xhdpi/ic_home.png", "ios/Assets.xcassets/logo.imageset/logo.png", "docs/logo.png",
+              "snapshot/src/main/res/drawable/ic_camera.png", "snapshot/src/commonMain/composeResources/files/a.png",
+              "features/golden-ticket/images/a.png", "SnapshotService/logo.png", "screenshotter/icon.png",
+              "docs/screenshot.png", "Screenshots/home.svg", "Screenshots/home.pdf", "__snapshots__/home.snap"):
+        assert not m.is_screenshot(p, RULES), p
+    rules = {**RULES, "screenshots": re.compile(r"^\.github/evidence/"), "noise": re.compile("/old/"), "keep": re.compile("/old/keep/")}
+    assert m.is_screenshot(".github/evidence/DES-1/after.png", rules) and not m.is_screenshot(".github/evidence/a.svg", rules)
+    assert m.is_screenshot("Screenshots/a.png", rules), "the config adds to what the names say"
+    assert not m.is_screenshot("Screenshots/old/a.png", rules) and m.is_screenshot("Screenshots/old/keep/a.png", rules)
+
+
+def test_each_status_of_a_screenshot_shows_what_there_is_and_leaves_the_left_out_list():
+    head, a = "a" * 40, "Screenshots/"
+    text = (diff("app/Queue.kt", None, LOGIC) + image(a + "changed.png") + image(a + "new.png", "new")
+            + image(a + "gone.png", "deleted") + image(a + "after.png", "renamed", a + "before.png")
+            + image(a + "here.png", "moved", a + "there.png") + image("art/logo.png", "new") + image(a + "icon.svg", "new")
+            + f"diff --git a/{a}mode.png b/{a}mode.png\nold mode 100644\nnew mode 100755\n")
+    out, state, data, asked, _ = pictured(text, {
+        (FORK, a + "changed.png"): png("1"), (head, a + "changed.png"): png("2"), (head, a + "new.png"): png("3"),
+        (FORK, a + "before.png"): png("4"), (head, a + "after.png"): png("5")})
+    assert shown(data) == [("", a + "changed.png", [png("1"), png("2")]), ("", a + "after.png", [png("4"), png("5")]),
+                           ("", a + "new.png", [png("3")])], shown(data)
+    assert named(data) == [("deleted", a + "gone.png"), ("renamed", a + "here.png")], named(data)
+    assert data["screenshots"]["groups"][1]["shots"][0]["old"] == a + "before.png", data["screenshots"]["groups"][1]
+    assert [s["path"] for s in data["skipped"]] == ["art/logo.png", a + "icon.svg", a + "mode.png"], data["skipped"]
+    line = "screenshots: 2 changed, 1 new, 1 removed, 1 only renamed"
+    assert [x for x in out.splitlines() if x.startswith("screenshots:")] == [line] * 2, out
+    assert out.count("left out: 3 images") == 2 and len(asked) == 5 and "warning" not in out, (out, asked)
+    assert (data["screenshots"]["images"][0]["w"], data["screenshots"]["images"][0]["h"]) == (30, 60), "it keeps its place"
+    assert all(s["link"].startswith(PR["url"] + "/files#diff-") for s in data["screenshots"]["named"]), data["screenshots"]
+
+
+def test_before_is_the_version_of_the_merge_base_in_the_clone_too():
+    repo, git = new_repo()
+    folder = repo / "Screenshots" / "android"
+    folder.mkdir(parents=True)
+    names = ["Home - empty, dark (Large font) #1 100%.png", "caffè.png"]
+    odd = folder / "two\nlines.png"
+
+    def commit(seed: str) -> str:
+        for f in [folder / n for n in names] + [odd]:
+            f.write_bytes(png(seed + f.name))
+        git("add", "-A")
+        git("commit", "-qm", seed)
+        return git("rev-parse", "HEAD")
+
+    fork = commit("fork")
+    git("checkout", "-qb", "work")
+    (folder / "new.png").write_bytes(png("new"))
+    head = commit("head")
+    git("checkout", "-q", "-")
+    pr = {**PR, "headRefOid": head, "baseRefOid": commit("tip")}
+    started, real = [], subprocess.Popen
+
+    def popen(cmd, *args, **more):
+        started.append(cmd)
+        return real(cmd, *args, **more)
+
+    fresh_cache()
+    m.run = lambda cmd, cwd: (0, json.dumps(pr), "") if cmd[0] == "gh" else REAL_RUN(cmd, cwd)
+    m.project_config = lambda start=None: {}
+    work = Path(tempfile.mkdtemp())
+    subprocess.Popen = popen
+    try:
+        rc, out = call(["prepare", "7", "--work", str(work), "--checkout", str(repo)])
+    finally:
+        subprocess.Popen = real
+    data = build(work)[2]
+    a = "Screenshots/android/"
+    assert rc == 0 and sorted(shown(data)) == sorted([
+        *(("", a + n, [png("fork" + n), png("head" + n)]) for n in names), ("", a + "new.png", [png("new")])]), (out, shown(data))
+    assert named(data) == [("unread", a + "two\nlines.png")] and "a new line in the path" in out, (named(data), out)
+    assert sum("--batch" in cmd for cmd in started) == 1, "one process for all the images"
+    assert fork != pr["baseRefOid"]
+
+
+def test_before_is_the_version_of_the_merge_base_from_github_and_the_path_is_encoded():
+    name = "Screenshots/ios26/Home - empty, dark (Large font) #1 100%.png"
+    files = {(FORK, name): png("fork"), ("a" * 40, name): png("head"), ("b" * 40, name): png("tip")}
+    _, _, data, asked, _ = pictured(image(name), files)
+    assert shown(data) == [("", name, [png("fork"), png("head")])] and len(asked) == 2, (shown(data), asked)
+    encoded = "Screenshots/ios26/Home%20-%20empty%2C%20dark%20%28Large%20font%29%20%231%20100%25.png"
+    assert m.contents(PR["url"], name, FORK)[-1] == f"repos/acme/app/contents/{encoded}?ref={FORK}"
+
+
+def test_only_the_bytes_say_what_an_image_is():
+    head = "a" * 40
+    real = {"jpeg": b"\xff\xd8\xff\xe0 photo", "gif": b"GIF89a\x05\0\x07\0 moving", "webp": b"RIFF\x0a\0\0\0WEBPVP8 "}
+    false = {"page": b"<html><script>alert(1)</script>", "vector": b"<svg xmlns='x'/>", "pointer": b"version https://git-lfs",
+             "none": b""}
+    text = "".join(image(f"Screenshots/{n}.png", "new") for n in [*real, *false])
+    out, _, data, _, _ = pictured(text, {(head, f"Screenshots/{n}.png"): b for n, b in {**real, **false}.items()})
+    assert [i["src"].split(";")[0] for i in data["screenshots"]["images"]] == [f"data:image/{n}" for n in real], data["screenshots"]
+    assert data["screenshots"]["images"][1]["w"] == 5 and data["screenshots"]["images"][1]["h"] == 7, "a gif says its size too"
+    assert named(data) == [("unread", f"Screenshots/{n}.png") for n in false], named(data)
+    assert "warning: 4 screenshots could not be read, only named in the page: not a png" in out, out
+
+
+def test_a_screenshot_that_cannot_be_read_is_named_and_counted_once():
+    head, a = "a" * 40, "Screenshots/"
+    text = "".join(image(a + n) for n in ("half.png", "slow.png", "whole.png")) + image(a + "new.png", "new")
+    files = {(FORK, a + "half.png"): png("1"), (FORK, a + "slow.png"): TimeoutError, (FORK, a + "whole.png"): png("2"),
+             (head, a + "whole.png"): png("3"), (head, a + "new.png"): png("4")}
+    out, _, data, _, _ = pictured(text, files)
+    assert [s[1] for s in shown(data)] == [a + "whole.png", a + "new.png"], shown(data)
+    assert named(data) == [("unread", a + "half.png"), ("unread", a + "slow.png")], named(data)
+    assert out.count("warning:") == 1 and "warning: 2 screenshots could not be read" in out, out
+    assert "screenshots: 3 changed, 1 new; not shown: 2 not read" in out, out
+    out, _, data, asked, _ = pictured(text, files, fork="")
+    assert [s[1] for s in shown(data)] == [a + "new.png"] and asked == [(head, a + "new.png")], (shown(data), asked)
+    assert "warning: 3 screenshots could not be read, only named in the page: merge base, gh api: HTTP 502" in out, out
+
+
+def test_over_the_budget_changed_ones_come_first_and_nothing_more_is_asked():
+    head, names = "a" * 40, [f"Screenshots/{i:02}.png" for i in range(60)]
+    text = "".join(image(n, "changed" if i % 6 == 0 else "new") for i, n in enumerate(names))
+    before = m.SHOT_BUDGET
+    try:
+        m.SHOT_BUDGET = 2_500
+        out, state, data, asked, _ = pictured(text, {(c, n): png(c[0] + n, 100) for c in (FORK, head) for n in names})
+        m.SHOT_BUDGET, pair = 400, ["Screenshots/android/a.png", "Screenshots/ios/a.png", "Screenshots/z.png"]
+        mixed = pictured("".join(image(n, "new" if "ios" in n else "changed") for n in pair),
+                         {(c, n): png(c[0] + n, 100) for c in (FORK, head) for n in pair})[2]
+    finally:
+        m.SHOT_BUDGET = before
+    changed = names[::6]
+    assert [s[1] for s in shown(data)] == changed + [n for n in names if n not in changed][:5], shown(data)
+    assert len(data["screenshots"]["images"]) == 25 and {w for w, _ in named(data)} == {"budget"} and len(named(data)) == 45
+    assert "screenshots: 10 changed, 50 new; not shown: 45 over the page's 0 MB" in out and "warning" not in out, out
+    assert len(asked) == 2 * 10 + 6, "the rest is not downloaded for nothing"
+    assert named(mixed) == [("budget", pair[1])], "a new one beside a changed one waits for the other changed ones"
+
+
+def test_when_github_does_not_answer_the_other_screenshots_are_not_asked():
+    names = [f"Screenshots/{i:02}.png" for i in range(60)]
+    out, _, data, asked, _ = pictured("".join(image(n, "new") for n in names), {})
+    assert len(asked) == m.WAVE and named(data) == [("unread", n) for n in names], (len(asked), named(data))
+    assert "warning: 60 screenshots could not be read, only named in the page: gh api: HTTP 404" in out, out
+
+
+def test_the_same_screenshot_of_two_platforms_is_one_group_with_what_differs_as_label():
+    head = "a" * 40
+    paths = ["Screenshots/android/home/a.png", "Screenshots/android/home/b.png", "Screenshots/android/jobs/c.png",
+             "Screenshots/ios26/home/a.png", "Screenshots/ios26/home/b.png", "Screenshots/ios26/deep/jobs/c.png"]
+    text = "".join(image(p, "changed" if p.endswith("ios26/home/b.png") else "new") for p in paths)
+    _, _, data, _, _ = pictured(text, {(c, p): png(c[0] + p) for c in (FORK, head) for p in paths})
+    groups = [(g["name"], g["dir"], [s["label"] for s in g["shots"]]) for g in data["screenshots"]["groups"]]
+    both, home = ["android", "ios26"], "Screenshots/…/home/"
+    assert groups == [("b.png", home, both), ("a.png", home, both), ("c.png", "Screenshots/android/jobs/", [""]),
+                      ("c.png", "Screenshots/ios26/deep/jobs/", [""])], groups
+    many = [{"kind": "new", "path": f"s/{x}/{y}/a.png"} for x in ("dark", "light") for y in ("android", "ios")]
+    assert [len(g) for g in m.grouped(many)] == [4], "two names that differ, one at a time"
+
+
+def test_the_images_of_the_page_are_the_ones_prepare_read():
+    head, names = "a" * 40, ["Screenshots/a.png", "Screenshots/b.png", "Screenshots/c.png"]
+    _, state, data, _, work = pictured("".join(image(n, "new") for n in names), {(head, n): png(n) for n in names})
+    assert len(shown(data)) == 3 and len(json.dumps(state)) < 2_000, "the state holds names, not images"
+    a, b = (work / "screenshots" / s["images"][0] for s in state["screenshots"][:2])
+    a.write_bytes(png("other"))
+    b.unlink()
+    rc, out, data, _ = build(work)
+    assert rc == 0 and [s[1] for s in shown(data)] == names[2:] and [w for w, _ in named(data)] == ["unread"] * 2, (out, data)
+    assert "warning: 2 screenshots no longer in" in out and "screenshots: 3 new; not shown: 2 not read" in out, out
+
+
+def test_a_new_prepare_takes_away_only_its_own_old_images():
+    _, _, _, _, work = pictured(image("Screenshots/a.png", "new"), {("a" * 40, "Screenshots/a.png"): png("1")})
+    folder, other = work / "screenshots", Path(tempfile.mkdtemp())
+    (folder / "mine.png").write_bytes(b"mine")
+    assert prepare(diff("app/Queue.kt", None, LOGIC), work=work)[0] == 0
+    assert [f.name for f in folder.iterdir()] == ["mine.png"], list(folder.iterdir())
+    folder.rename(work / "moved")
+    (other / ("0" * 64)).touch()
+    folder.symlink_to(other)
+    assert prepare(diff("app/Queue.kt", None, LOGIC), work=work)[0] == 0
+    assert [f.name for f in other.iterdir()] == ["0" * 64] and not folder.is_symlink(), "a link is not followed"
+
+
+def test_the_state_of_a_version_without_screenshots_still_builds():
+    fresh_cache()
+    _, _, state, work = prepare(diff("app/Queue.kt", None, LOGIC))
+    assert state.pop("screenshots") == [], state
+    (work / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    rc, out, data, _ = build(work)
+    assert rc == 0 and data["screenshots"] is None and "screenshots" not in out, (rc, out)
+
+
+def test_screenshots_change_neither_the_files_nor_the_key_of_the_notes():
+    code = diff("app/Queue.kt", None, LOGIC) + diff("app/QueueTest.kt", None, LOGIC)
+    name = "Screenshots/a.png"
+    _, _, alone, one = prepare(code)
+    _, state, _, _, two = pictured(code + image(name, "new"), {("a" * 40, name): png("1")})
+    assert state["key"] == alone["key"] and state["files"] == alone["files"] and state["mode"] == alone["mode"], state
+    texts = [re.sub(r"PR-DATA-\w+|/\S+/notes\.json", "", (w / "prompt.md").read_text(encoding="utf-8")) for w in (one, two)]
+    assert texts[0] == texts[1], "the same prompt"
 
 
 SUB_CODEX = """#!/bin/bash
@@ -1017,6 +1286,24 @@ def test_run_does_not_start_codex_when_the_notes_of_this_code_are_there():
     run('cp "$here/notes.json" "$work/"')
     rc, out, asked, _ = run("exit 1")
     assert rc == 0 and not asked and "notes: 1, already there for this code" in out, (rc, out, asked)
+
+
+def test_a_pr_of_only_screenshots_gives_their_page_without_codex():
+    fresh_cache()
+    names, asked = ["Screenshots/a.png", "Screenshots/b.png"], []
+    m.ask_codex, real = lambda *a: asked.append(a), m.ask_codex
+    m.project_config = lambda start=None: {}
+    m.run = lambda cmd, cwd: (0, json.dumps(PR) if cmd[2] == "view" else "".join(image(n, "new") for n in names), "")
+    m.run_bytes = lambda cmd, cwd, seconds: (0, png(cmd[-1]), "")
+    try:
+        rc, out = call(["run", "7"])
+    finally:
+        m.ask_codex, m.run_bytes = real, REAL_BYTES
+    page = page_of(out).read_text(encoding="utf-8")
+    data = json.loads(re.search(r'id="data">(.*?)</script>', page, re.S)[1])
+    assert rc == 0 and not asked and "notes: none needed, there is nothing to read" in out, (rc, out)
+    assert [s[1] for s in shown(data)] == names and not data["files"] and not data["skipped"], data
+    assert out.count("screenshots: 2 new") == 1 and "left out: nothing" in out, out
 
 
 def test_run_counts_the_mistakes_of_the_notes_without_repeating_them():

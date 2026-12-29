@@ -25,7 +25,7 @@ reading the history, checking production crashes, and knowing where you are.
 | `/dev:memguard` | Installs a background guard that kills a command started by Claude Code or Codex when its memory explodes (20 GB and still growing fast, or 30 GB), before the Mac freezes; tells you what it killed. macOS. | a LaunchAgent, on install |
 | `/dev:device-test` | Tests your app on real phones (Android via adb, iPhone via WebDriverAgent): a scenario runs whole in one call, one line per step, one verdict. Claude writes the plan, the `device-tester` agent runs it, and Claude then writes the results into the PR and ticks the phones tested. | a pack under `skills/device-test/packs/` |
 | `/dev:review-codex` | Reviews your current change or a PR (yours or a colleague's) through parallel Codex runs (one or more per stream, with model and effort set by how hard each part is), or, with `plan`, an OpenSpec change before any code is written (against its ticket, the code and the repo's rules, with findings a workflow tool can record): adherence to the ticket and to the scope changes decided in the chat, fit with the app's flow, bugs, leaks, security, performance and missed reuse, test coverage, analytics events (wrong, in excess or missing) when the change touches them, what a port or rewrite lost or does differently from the original app (its code, tests, docs and past PRs) and whether a ticket already tracks it, and the ticket's checks on real phones. On a large change a first Codex run maps it for the brief, and a last one merges the reports and tries to disprove each finding; Claude writes the brief, checks the serious and doubtful findings against the code itself, decides and reports one table, with the ticket or PR text to update when it lags behind. | small fixes on your own work; ticket and PR text, or a pending review on a colleague's PR, on your ok |
-| `/dev:pr-assist` | Builds a local page to read a PR with: only the code that matters, in the order that explains it, with notes beside the lines on what the code does and why (written by Codex) and a red, yellow and green filter for how much to read. After `/dev:review-codex` on a colleague's PR it also shows the comment drafts beside their lines, ready to paste. | the page, in `~/.cache/pr-assist` |
+| `/dev:pr-assist` | Builds a local page to read a PR with: only the code that matters, in the order that explains it, with notes beside the lines on what the code does and why (written by Codex), a red, yellow and green filter for how much to read, and the PR's screenshots, changed ones before and after. After `/dev:review-codex` on a colleague's PR it also shows the comment drafts beside their lines, ready to paste. | the page, in `~/.cache/pr-assist` |
 | `/dev:tested` | Says whether the current PR was tested on the real phones: which check passed on which phone and build, the phones still missing, and whether it needs one phone, two at once or both Android and iOS. Reads the `device-test` ledger and the conversation. | nothing |
 | `/dev:sub-codex` | Hands a well-scoped sub-task to the Codex CLI (`codex exec`) and brings back only its final summary, so the work is paid from the Codex quota. A prompt hook routes medium tasks between Codex and Claude agents by each side's weekly usage. | what the task asks, never git |
 | `/dev:mobile-design` | Designs mobile screens and flows as a claude.ai Design canvas, laid out the same way every time: Codex writes the brief from the request and the app's code, `artifact-maker` draws on the project's design system with shared mobile rules (platform conventions, states, worst-case data, variants), Codex reviews the artboards and, on request, writes the handoff spec for the code. Rules adapted from Impeccable, Emil Kowalski's skills and Fusengine (see its `NOTICE.md`). | a private canvas |
@@ -125,7 +125,7 @@ config adds to one kept in a folder above it instead of hiding it. Every key is 
   "device_test": {"pack": "myapp"},
   "review_codex": {"knowledge_base": "~/work/product-docs"},
   "tested": {"phones": ["pixel", "iphone"]},
-  "pr_assist": {"language": "en", "tests": ["^qa/"], "keep": ["^core/testing-api/"]}
+  "pr_assist": {"language": "en", "tests": ["^qa/"], "keep": ["^core/testing-api/"], "screenshots": ["^docs/evidence/"]}
 }
 ```
 
@@ -522,7 +522,7 @@ skills/disk-cleanup/scripts/disk_cleanup.py  scan, numbered plan, re-checked del
 skills/memguard/scripts/memguard.py        the memory guard (Python, stdlib only); install.sh runs it as a LaunchAgent
 skills/review-codex/codex/*.md             the instructions of review-codex's Codex runs: prep, streams, check
 skills/review-codex/scripts/plan_review.py  the plan review's run, its checks and its report (Python, stdlib only)
-skills/pr-assist/scripts/pr_assist.py      the PR's page: what is worth reading, the notes' prompt, the page (Python, stdlib only)
+skills/pr-assist/scripts/pr_assist.py      the PR's page: what is worth reading, the notes' prompt, the screenshots, the page (Python, stdlib only)
 skills/pr-assist/assets/page.html          the page's template: one file, no network
 skills/tested/scripts/tested.py            what of a PR the device-test ledger shows as tested (Python, stdlib only)
 skills/sub-codex/scripts/sub-codex.sh      runs codex exec, or hands the task to a Claude agent (bash)

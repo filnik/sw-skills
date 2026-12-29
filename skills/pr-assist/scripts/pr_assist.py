@@ -12,10 +12,16 @@ failed: the page comes out without notes, and one line says why.
 prompt.md, the whole prompt for the model that writes DIR/notes.json. `build` joins them into one HTML page; without
 notes the levels are guessed from the file names. Nothing is ever written on GitHub.
 
+The screenshots of the PR (images in a folder named for them: screenshots, snapshots, goldens, baselines) have a section
+of their own in the page: a changed one before, at the PR's merge base, and after; a new one alone; removed and renamed
+ones only by name. `prepare` leaves them in DIR/screenshots, so that `build` needs no network. What cannot be read, or
+goes over SHOT_BUDGET, is only named, with its link.
+
 At the end `run` and `build` open the page in the default browser, and print last the command that opens it again.
 
---checkout: a clone that has the PR's head commit. The diff then comes from git, which has no size limit; nothing is
-fetched or switched. --tests keeps the tests in. --work, for `run`: a temporary folder, a new one by default.
+--checkout: a clone that has the PR's head commit. The diff, which then has no size limit, and the screenshots come from
+git; nothing is fetched or switched. --tests keeps the tests in. --work, for `run`: a temporary folder, a new one by
+default.
 
 --findings: a JSON list of review comments, one entry for each point: [{"path", "from", "to", "old", "general",
 "severity", "title", "what", "comment"}]. `title` and `comment` are required, and `comment` is shown and copied word for
@@ -26,8 +32,8 @@ point is in the review's general text, not in a comment on the line; always so o
 no comment. No `path`: only for the review's general sentence, shown at the end of the summary.
 
 Reads the `pr_assist` block of the project's .claude/config/project.json (all optional): `language` (en, it); `open`,
-false to keep the page closed; `tests`, `noise`, `keep`, lists of path regexes for the project's own folders; `keep`
-wins. `build` goes by what `prepare` read.
+false to keep the page closed; `tests`, `noise`, `keep`, `screenshots`, lists of path regexes for the project's own
+folders; `keep` wins. `build` goes by what `prepare` read.
 
 Exit: 0 done · 1 gh or git failed · 2 bad arguments, config or findings · 3 GitHub refuses a diff this large.
 """
@@ -35,6 +41,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import hashlib
 import html
 import itertools
@@ -44,10 +51,12 @@ import re
 import secrets
 import shlex
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import quote
 
@@ -70,6 +79,10 @@ BODY_LIMIT = 12_000
 LINE_LIMIT = 400        # characters of one line in the prompt
 MOST_LINES = 40         # of a function that comes back for a comment
 AROUND = 3              # lines on each side of a comment where there is no function
+SHOT_BUDGET = 30_000_000   # bytes of screenshots in the page
+SHOT_TIME = 30          # seconds for one screenshot from GitHub
+AT_ONCE = 8             # screenshots asked to GitHub together
+WAVE = 16               # screenshots read before looking at the budget again
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@ ?(.*)$")
 # Characters that make code read differently from how it runs: shown by their number instead.
 BIDI = {c: f"<U+{c:04X}>" for c in [*range(0x202A, 0x202F), *range(0x2066, 0x206A), 0x200E, 0x200F]}
@@ -247,6 +260,32 @@ def left_out(f: dict, rules: dict, tests: bool) -> str | None:
     if not f["hunks"]:
         return "renamed" if f["status"] == "renamed" else "empty"
     return None
+
+
+RASTER = re.compile(r"\.(png|jpe?g|webp|gif)$", re.I)
+SHOTS = set("screenshot screenshots snapshot snapshots golden goldens baseline baselines".split())
+# Words that after one of those still name a folder of screenshots. SnapshotService and golden-ticket are product code.
+SHOTS_OF = SHOTS | set("test tests testing suite image images picture pictures reference references file files data debug "
+                       "release android ios web desktop dark light".split())
+ASSETS = re.compile(r"(drawable|mipmap)([-_].*)?$|.*\.xcassets$|(res|resources|composeresources|assets)$", re.I)
+
+
+def is_screenshot(path: str, rules: dict) -> bool:
+    """An image that shows the product: in a folder named for screenshots, or where the project's rules say. The assets
+    of a module that only has such a name are not."""
+    if not RASTER.search(path):
+        return False
+    if rules["noise"] and rules["noise"].search(path) and not (rules["keep"] and rules["keep"].search(path)):
+        return False
+    if rules["screenshots"] and rules["screenshots"].search(path):
+        return True
+    for folder in reversed(path.split("/")[:-1]):
+        if ASSETS.match(folder):
+            return False
+        w = " ".join(words(folder)).replace("screen shot", "screenshot").split()
+        if any(x in SHOTS and all(y in SHOTS_OF or y.isdigit() for y in w[i:]) for i, x in enumerate(w)):
+            return True
+    return False
 
 
 # ---- what a line is: imports, previews, comments
@@ -550,13 +589,21 @@ def guess_levels(files: list[dict], most: int) -> None:
 
 # ---- prepare
 
+def run_bytes(cmd: list[str], cwd: str | None, seconds: int = 180) -> tuple[int, bytes, str]:
+    """(exit code, stdout, stderr)."""
+    try:
+        p = subprocess.run(cmd, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, timeout=seconds)
+    except subprocess.TimeoutExpired:
+        raise Stop(1, f"{cmd[0]}: no answer in {seconds} seconds")
+    except OSError as e:
+        raise Stop(1, f"{cmd[0]}: {e}")
+    return p.returncode, p.stdout, p.stderr.decode("utf-8", "replace").strip()
+
+
 def run(cmd: list[str], cwd: str | None) -> tuple[int, str, str]:
     """(exit code, stdout, stderr); decoded here, because text mode would turn a lone CR into a new line."""
-    try:
-        p = subprocess.run(cmd, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, timeout=180)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        raise Stop(1, f"{cmd[0]}: {e}")
-    return p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace").strip()
+    code, out, err = run_bytes(cmd, cwd)
+    return code, out.decode("utf-8", "replace"), err
 
 
 def git(checkout: str, *args: str) -> tuple[int, str]:
@@ -566,24 +613,35 @@ def git(checkout: str, *args: str) -> tuple[int, str]:
     return code, out
 
 
-def local_diff(checkout: str, pr: dict) -> tuple[str | None, str]:
-    """(the PR's diff from a clone that has its head commit, or None; a warning, or why not)."""
+def api(url: str, path: str, *more: str) -> list[str]:
+    """The gh command that reads `path` of the repo of the PR at `url`; empty when that is no PR's address."""
+    m = re.match(r"https://([\w.-]+)/([\w.-]+/[\w.-]+)/pull/", url)
+    return ["gh", "api", "--method", "GET", "--hostname", m[1], *more, f"repos/{m[2]}/{path}"] if m else []
+
+
+def contents(url: str, path: str, commit: str) -> list[str]:
+    """The gh command that reads a file of the PR's repo at a commit."""
+    return api(url, f"contents/{quote(path)}?ref={commit}", "-H", "Accept: application/vnd.github.raw")
+
+
+def local_diff(checkout: str, pr: dict) -> tuple[str | None, str, str]:
+    """(the PR's diff from a clone that has its head commit, or None; a warning, or why not; the merge base)."""
     head, warning = pr["headRefOid"], ""
     if git(checkout, "cat-file", "-e", head + "^{commit}")[0]:
-        return None, f"{checkout} does not have the PR's head commit {head[:12]}"
+        return None, f"{checkout} does not have the PR's head commit {head[:12]}", ""
     code, fork = git(checkout, "merge-base", head, pr["baseRefOid"])
     if code:
         code, fork = git(checkout, "merge-base", head, f"refs/remotes/origin/{pr['baseRefName']}")
         warning = f"the base commit is not in the clone: compared with its origin/{pr['baseRefName']}, maybe out of date"
     if code:
-        return None, f"{checkout} has neither the PR's base commit nor its base branch"
+        return None, f"{checkout} has neither the PR's base commit nor its base branch", ""
     code, out = git(checkout, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "-M", "-U3", "--src-prefix=a/",
                     "--dst-prefix=b/", fork.strip(), head)
-    return (None, f"git diff failed in {checkout}") if code else (out, warning)
+    return (None, f"git diff failed in {checkout}", "") if code else (out, warning, fork.strip())
 
 
-def fetch(target: str, repo: str | None, checkout: str | None) -> tuple[dict, str, list[str]]:
-    """(the PR, its diff, warnings)."""
+def fetch(target: str, repo: str | None, checkout: str | None) -> tuple[dict, str, str, list[str]]:
+    """(the PR, its diff, its merge base when the diff comes from the clone, warnings)."""
     if not re.fullmatch(r"\d+|https://[\w.-]+/[\w.-]+/[\w.-]+/pull/\d+([/?#].*)?", target):
         raise Stop(2, f"not a PR number or URL: {target}")
     if repo and not re.fullmatch(r"([\w.-]+/)?[\w.-]+/[\w.-]+", repo):
@@ -596,10 +654,10 @@ def fetch(target: str, repo: str | None, checkout: str | None) -> tuple[dict, st
         raise Stop(1, f"gh pr view: {err}")
     pr = json.loads(out)
     if checkout:
-        diff, note = local_diff(checkout, pr)
+        diff, note, base = local_diff(checkout, pr)
         warnings += [note] if note else []
         if diff is not None:
-            return pr, diff, warnings
+            return pr, diff, base, warnings
         warnings.append("the diff comes from GitHub instead")
     code, out, err = run(["gh", "pr", "diff", target, "--color", "never", *tail], checkout)
     if code and re.search(r"too_large|exceeded the maximum|HTTP 406", err):
@@ -607,7 +665,7 @@ def fetch(target: str, repo: str | None, checkout: str | None) -> tuple[dict, st
                       f"PR's head commit {pr['headRefOid']}" + (f" ({warnings[0]})" if warnings else ""))
     if code:
         raise Stop(1, f"gh pr diff: {err}")
-    return pr, out, warnings
+    return pr, out, "", warnings
 
 
 def settings(start: str | None) -> dict:
@@ -621,7 +679,7 @@ def settings(start: str | None) -> dict:
     if not isinstance(block.get("open", True), bool):
         raise Stop(2, f"config pr_assist.open: true or false expected, got {block['open']!r}")
     out = {"language": language, "open": block.get("open", True)}
-    for key in ("tests", "noise", "keep"):
+    for key in ("tests", "noise", "keep", "screenshots"):
         rules = block.get(key) or []
         if not isinstance(rules, list) or not all(isinstance(r, str) and r for r in rules):
             raise Stop(2, f"config pr_assist.{key}: a list of path regexes expected")
@@ -759,12 +817,200 @@ def by_kind(skipped: list[dict]) -> str:
     return ", ".join(f"{kinds.count(k)} {k}" for k in dict.fromkeys(kinds)) or "nothing"
 
 
+# ---- the screenshots
+
+MAGIC = {"image/png": re.compile(rb"\x89PNG\r\n\x1a\n"), "image/jpeg": re.compile(rb"\xff\xd8\xff"),
+         "image/gif": re.compile(rb"GIF8[79]a"), "image/webp": re.compile(rb"RIFF.{4}WEBP", re.S)}
+SHOT_KINDS = ("changed", "new", "deleted", "renamed")
+
+
+def mime(data: bytes) -> str:
+    """What the bytes are, whatever the file's name says; "" when a page has no reason to show them."""
+    return next((kind for kind, rx in MAGIC.items() if rx.match(data)), "")
+
+
+def find_shots(diff: list[dict], skipped: list[dict], rules: dict) -> tuple[list[dict], list[dict]]:
+    """(the PR's screenshots, the files that stay left out). Nothing else moves: the files to read are the same."""
+    left, shots = {s["path"] for s in skipped}, []
+    for f in diff:
+        if f["path"] in left and is_screenshot(f["path"], rules):
+            same = not f["binary"] and not f["hunks"]
+            kind = f["status"] if f["status"] in ("new", "deleted") or same else "changed"
+            if kind in SHOT_KINDS:   # not a mere change of permissions
+                shots.append({"kind": kind, "path": f["path"], "old": f["old"], "lost": "", "images": []})
+    paths = {s["path"] for s in shots}
+    return [s for g in grouped(shots) for s in g], [s for s in skipped if s["path"] not in paths]
+
+
+def grouped(shots: list[dict]) -> list[list[dict]]:
+    """The screenshots of the same thing together: same file name, in folders that differ in one name (android, ios).
+    First the groups with a changed one, then those with a new one."""
+    first, seen = list(range(len(shots))), {}
+
+    def head(i: int) -> int:
+        while first[i] != i:
+            i = first[i]
+        return i
+
+    for i, s in enumerate(shots):
+        parts = s["path"].split("/")
+        for k in range(len(parts) - 1):
+            a, b = head(i), head(seen.setdefault((k, *parts[:k], "", *parts[k + 1:]), i))
+            first[max(a, b)] = min(a, b)
+    groups = {}
+    for i, s in enumerate(shots):
+        groups.setdefault(head(i), []).append(s)
+    return sorted(groups.values(), key=lambda g: min(SHOT_KINDS.index(s["kind"]) for s in g))
+
+
+@contextlib.contextmanager
+def clone_reader(checkout: str):
+    """A function that reads (commit, path) from the clone: one git process for all, asked one file at a time."""
+    p = subprocess.Popen(["git", "cat-file", "--batch"], cwd=checkout, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.DEVNULL)
+
+    def read(commit: str, path: str) -> tuple[bytes, str]:
+        if "\n" in path:   # git would read two requests
+            return b"", "a new line in the path"
+        p.stdin.write(f"{commit}:{path}\n".encode("utf-8", "replace"))
+        p.stdin.flush()
+        m = re.match(rb"[0-9a-f]{40,64} (\w+) (\d+)\n", p.stdout.readline())
+        data = p.stdout.read(int(m[2]) + 1)[:-1] if m else b""
+        return (data, "") if m and m[1] == b"blob" else (b"", f"not in the clone at {commit[:12]}")
+
+    try:
+        yield read
+    finally:
+        p.communicate()
+
+
+@contextlib.contextmanager
+def github_reader(url: str):
+    """The same from GitHub."""
+    def read(commit: str, path: str) -> tuple[bytes, str]:
+        cmd = contents(url, path, commit)
+        code, out, err = run_bytes(cmd, None, SHOT_TIME) if cmd else (1, b"", "not a PR on GitHub")
+        return (b"", f"gh api: {err[:200]}") if code else (out, "")
+
+    yield read
+
+
+def load_shots(shots: list[dict], pr: dict, base: str, checkout: str | None, work: Path) -> list[str]:
+    """Writes the images in the work folder, each named by its digest, and puts the names in `shots`; the ones without an
+    image get why in `lost`: "unread", or "budget" over SHOT_BUDGET. Returns what to warn about."""
+    folder, whys, left = work / "screenshots", [], SHOT_BUDGET
+    if folder.is_symlink():   # left by a run of Codex: never written or cleaned through it
+        folder.unlink()
+    todo = sorted((s for s in shots if s["kind"] in ("changed", "new")), key=lambda s: s["kind"] != "changed")
+    local = bool(base)
+    if not local and any(s["kind"] == "changed" for s in todo):
+        cmd = api(pr["url"], f"compare/{pr['baseRefOid']}...{pr['headRefOid']}?per_page=1", "--jq",
+                  ".merge_base_commit.sha")
+        code, out, err = run(cmd, None) if cmd else (1, "", "not a PR on GitHub")
+        base = "" if code else out.strip()
+        if not base:
+            whys.append(f"merge base, gh api: {err[:200]}")
+            for shot in todo:
+                shot["lost"] = "unread" if shot["kind"] == "changed" else ""
+            todo = [s for s in todo if not s["lost"]]
+
+    def images(shot: dict) -> list[bytes]:
+        """Before and after of a changed one, the image of a new one; [] when one of them cannot be read."""
+        ends = [(base, shot["old"] or shot["path"])] if shot["kind"] == "changed" else []
+        out = []
+        for commit, path in [*ends, (pr["headRefOid"], shot["path"])]:
+            try:
+                data, why = read(commit, path)
+            except (Stop, OSError) as e:
+                data, why = b"", str(e)
+            if not mime(data):
+                whys.append(why or "not a png, jpeg, webp or gif")
+                return []
+            out.append(data)
+        return out
+
+    with (clone_reader(checkout) if local else github_reader(pr["url"])) as read, \
+            ThreadPoolExecutor(1 if local else AT_ONCE) as pool:
+        for at in range(0, len(todo), WAVE):
+            wave = todo[at:at + WAVE]
+            for shot, found in zip(wave, pool.map(images, wave)):
+                size = sum(map(len, found))
+                shot["lost"] = "unread" if not found else "budget" if size > left else ""
+                if shot["lost"]:
+                    continue
+                left -= size
+                for data in found:
+                    shot["images"].append(hashlib.sha256(data).hexdigest())
+                    write(folder / shot["images"][-1], data)
+            why = {s["lost"] for s in wave}
+            if "budget" in why or why == {"unread"}:   # the page is full, or GitHub does not answer: ask no more
+                for shot in todo[at + WAVE:]:
+                    shot["lost"] = "budget" if "budget" in why else "unread"
+                break
+    wanted = {name for s in shots for name in s["images"]}
+    for old in folder.glob("?" * 64) if folder.is_dir() else ():   # of an earlier prepare in this folder
+        if old.name not in wanted:
+            old.unlink()
+    unread = sum(s["lost"] == "unread" for s in shots)
+    return [f"{plural(unread, 'screenshot')} could not be read, only named in the page: {whys[0]}"] if unread else []
+
+
+def count_shots(shots: list[dict]) -> dict:
+    """How many of each kind, and how many of them have no image on the page and why."""
+    found = [s[k] for s in shots for k in ("kind", "lost")]
+    return {k: found.count(k) for k in (*SHOT_KINDS, "budget", "unread")}
+
+
+def shots_line(n: dict) -> str:
+    kinds = {"changed": "changed", "new": "new", "deleted": "removed", "renamed": "only renamed"}
+    lost = {"budget": f"over the page's {SHOT_BUDGET // 1_000_000} MB", "unread": "not read"}
+    said, missing = (", ".join(f"{n[k]} {name}" for k, name in names.items() if n[k]) for names in (kinds, lost))
+    return f"screenshots: {said}" + (f"; not shown: {missing}" if missing else "")
+
+
+def size_of(data: bytes) -> tuple[int, int]:
+    """(width, height) of a png or gif, so that the page keeps its place before it loads; (0, 0) for the others."""
+    if mime(data) == "image/png" and len(data) >= 24:
+        return struct.unpack(">II", data[16:24])
+    return struct.unpack("<HH", data[6:10]) if mime(data) == "image/gif" and len(data) >= 10 else (0, 0)
+
+
+def shots_data(state: dict, work: Path) -> dict | None:
+    """The page's screenshots, None when the PR has none: the groups with their images, the ones only named, how many of
+    each kind. An image that is no longer the one `prepare` read is not shown."""
+    shots, images, place = [dict(s) for s in state.get("screenshots", [])], [], {}
+    for s in shots:
+        for name in s["images"]:
+            file = work / "screenshots" / name
+            data = file.read_bytes() if file.is_file() else b""
+            if not mime(data) or hashlib.sha256(data).hexdigest() != name:
+                s["lost"] = "unread"
+            elif name not in place:
+                place[name] = len(images)
+                src, (width, height) = base64.b64encode(data).decode(), size_of(data)
+                images.append({"src": f"data:{mime(data)};base64,{src}", "w": width, "h": height})
+    groups = []
+    for g in grouped([s for s in shots if s["images"] and not s["lost"]]):
+        folders = [s["path"].split("/")[:-1] for s in g]
+        differ = [len(set(names)) > 1 for names in zip(*folders)]
+        groups.append({
+            "name": g[0]["path"].rsplit("/", 1)[-1],
+            "dir": "".join(("…" if d else name) + "/" for d, name in zip(differ, folders[0])),
+            "shots": [{"label": "/".join(name for d, name in zip(differ, parts) if d), "path": s["path"], "old": s["old"],
+                       "link": diff_link(state, s["path"]), "images": [place[name] for name in s["images"]]}
+                      for s, parts in zip(g, folders)]})
+    named = [{"why": s["lost"] or s["kind"], "path": s["path"], "old": s["old"], "link": diff_link(state, s["path"])}
+             for s in shots if s["lost"] or not s["images"]]
+    return {"counts": count_shots(shots), "groups": groups, "named": named, "images": images} if shots else None
+
+
 def gather(args) -> tuple[dict, Path, bool, list[str]]:
     """Reads the PR, writes state.json and prompt.md: (state, work folder, whether its notes are there, what to say)."""
     rules = settings(args.checkout)
-    pr, text, warnings = fetch(args.pr, args.repo, args.checkout)
+    pr, text, base, warnings = fetch(args.pr, args.repo, args.checkout)
     diff = parse_diff(text)
     files, skipped, mode = select(diff, rules, args.tests)
+    shots, skipped = find_shots(diff, skipped, rules)
     for n, f in enumerate(files, 1):
         f["id"] = f"F{n}"
         f["key"] = digest([[r[0], r[3]] for h in f["hunks"] for r in h["rows"] if r[0] != "~"])
@@ -774,11 +1020,12 @@ def gather(args) -> tuple[dict, Path, bool, list[str]]:
              "url": pr["url"], "author": (pr.get("author") or {}).get("login", ""), "head": pr["headRefOid"],
              "checkout": str(Path(args.checkout).resolve()) if args.checkout else "",
              "language": rules["language"], "open": rules["open"], "mode": mode, "files": files, "skipped": skipped,
-             "key": digest([rules["language"], [[f["path"], f["hunks"]] for f in files]])}
+             "screenshots": shots, "key": digest([rules["language"], [[f["path"], f["hunks"]] for f in files]])}
     work = Path(args.work or tempfile.mkdtemp(prefix="pr-assist-")).expanduser().resolve()
     notes = work / "notes.json"
     before, old = read_json(work / "state.json"), read_json(kept_paths(state)[1])
     ready = isinstance(before, dict) and before.get("key") == state["key"] and usable(state, read_json(notes))
+    warnings += load_shots(shots, pr, base, args.checkout, work)
     prompt = compose_prompt(state, pr.get("body") or "", notes)
     write(work / "state.json", json.dumps(state, ensure_ascii=False))
     write(work / "pr.diff", text)
@@ -804,6 +1051,8 @@ def prepare(args) -> int:
     state, work, ready, say = gather(args)
     most, critical = limits(state["files"])
     size = len((work / "prompt.md").read_text(encoding="utf-8"))
+    if state["screenshots"]:
+        say.append(shots_line(count_shots(state["screenshots"])))
     print(*say, f"left out: {by_kind(state['skipped'])}", f"prompt: {work / 'prompt.md'} ({size:,} characters)", sep="\n")
     if not state["files"]:
         print("notes: none needed, there is nothing to read")
@@ -1069,11 +1318,9 @@ def head_text(state: dict, path: str) -> tuple[str | None, str]:
     try:
         if checkout and Path(checkout).is_dir():
             code, text = git(checkout, "cat-file", "blob", f"{state['head']}:{path}")
-        url = re.match(r"https://([\w.-]+)/([\w.-]+/[\w.-]+)/pull/", state["url"])
-        if code and url:
-            code, text, err = run(["gh", "api", "--method", "GET", "--hostname", url[1], "-H",
-                                   "Accept: application/vnd.github.raw",
-                                   f"repos/{url[2]}/contents/{quote(path)}?ref={state['head']}"], None)
+        cmd = contents(state["url"], path, state["head"])
+        if code and cmd:
+            code, text, err = run(cmd, None)
             why = why if not code or "404" in err else f"gh api: {err[:200]}"
     except Stop as e:
         return None, str(e)
@@ -1262,9 +1509,10 @@ def bring_back(state: dict, pages: dict, sources: dict) -> list[dict]:
     return back
 
 
-def compose_page(state: dict, notes: dict, findings: list[dict] | None, diff: list[dict] | None = None,
-                 warn=lambda _: None) -> dict:
-    """The page's data: files in reading order with their cards, the review's general sentence, files left out."""
+def compose_page(state: dict, notes: dict, findings: list[dict] | None, diff: list[dict] | None, shots: dict | None,
+                 warn) -> dict:
+    """The page's data: files in reading order with their cards, the review's general sentence, the screenshots, files
+    left out."""
     info = {x["f"]: x for x in notes.get("files", [])}
     files, roles = {f["id"]: f for f in state["files"]}, ROLES[state["language"]]
     order = list(info) or sorted(files, key=lambda i: (files[i]["guess"], -files[i]["score"]))
@@ -1282,11 +1530,12 @@ def compose_page(state: dict, notes: dict, findings: list[dict] | None, diff: li
     return {**{k: state[k] for k in ("repo", "number", "title", "author", "url", "language", "mode")},
             "head": state["head"][:8], "summary": notes.get("summary", ""), "guessed": bool(files) and not info,
             "review": findings is not None, "general": general, "files": listed[:after] + back + listed[after:],
-            "skipped": [s for s in state["skipped"] if s["path"] not in pages]}
+            "screenshots": shots, "skipped": [s for s in state["skipped"] if s["path"] not in pages]}
 
 
 def fill_template(data: dict) -> str:
-    """The page. Its policy allows only the template's own script and style, by their hash: nothing in the data runs."""
+    """The page. Its policy allows only the template's own script and style, by their hash, and images written in the
+    page itself: nothing in the data runs, nothing is loaded."""
     page = TEMPLATE.read_text(encoding="utf-8")
 
     def allow(tag: str) -> str:
@@ -1298,7 +1547,7 @@ def fill_template(data: dict) -> str:
         inert = inert.replace(c, f"\\u{ord(c):04x}")
     values = {"language": data["language"], "title": html.escape(f"#{data['number']} {data['title']}"), "data": inert,
               "policy": f"default-src 'none'; script-src {allow('script')}; style-src {allow('style')}; "
-                        "base-uri 'none'; form-action 'none'"}
+                        "img-src data:; base-uri 'none'; form-action 'none'"}
     return re.sub(r"\{\{(language|title|data|policy)\}\}", lambda m: values[m[1]], page)
 
 
@@ -1313,7 +1562,10 @@ def whole_state(state) -> bool:
             and isinstance(state.get("files"), list) and isinstance(state.get("skipped"), list)
             and all(has(f, "id", "path", "old", "status", "add", "del", "hunks", "key", "role", "guess", "score")
                     and f["role"] in tuple(ROLES["en"]) for f in state["files"])
-            and all(has(s, "kind", "path", "old") for s in state["skipped"]))
+            and all(has(s, "kind", "path", "old") for s in state["skipped"])
+            and isinstance(state.get("screenshots", []), list)   # an earlier version had none
+            and all(has(s, "path", "old", "lost") and s.get("kind") in SHOT_KINDS and isinstance(s.get("images"), list)
+                    and all(isinstance(name, str) for name in s["images"]) for s in state.get("screenshots", [])))
 
 
 def build(args) -> int:
@@ -1353,8 +1605,11 @@ def show(state: dict, work: Path, findings: list[dict] | None, why: str = "", re
     diff = None
     if findings and (work / "pr.diff").exists():
         diff = parse_diff((work / "pr.diff").read_bytes().decode("utf-8", "replace"))
-    lost = []
-    data = compose_page(state, notes, findings, diff, lost.append)
+    lost, shots = [], shots_data(state, work)
+    gone = shots["counts"]["unread"] - count_shots(state["screenshots"])["unread"] if shots else 0
+    if gone:
+        lost.append(f"{plural(gone, 'screenshot')} no longer in {work}, only named in the page: run prepare again")
+    data = compose_page(state, notes, findings, diff, shots, lost.append)
     write(page, fill_template(data))
 
     if brief and warnings:
@@ -1373,6 +1628,8 @@ def show(state: dict, work: Path, findings: list[dict] | None, why: str = "", re
     if findings is not None:
         back = sum("part" in f for f in data["files"])
         print(f"comments: {len(findings)}" + (f", {plural(back, 'file')} brought back for them" if back else ""))
+    if shots:
+        print(shots_line(shots["counts"]))
     print(f"left out: {by_kind(data['skipped'])}")
     for w in warnings + lost:
         print(f"warning: {w}")

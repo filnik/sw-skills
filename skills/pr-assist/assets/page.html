@@ -162,6 +162,47 @@ h2 { font-size: 14px; line-height: 24px; font-weight: 600; min-width: 0; overflo
 .bare .wire, .bare .notes { display: none; }
 .bare .code { border-right: 0; }
 
+/* screenshots */
+.shots .head h2 { font-size: 18px; font-weight: 700; }
+.shots .head { background: #e6eaef; padding: 8px 12px 9px; }
+.shots .all { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 24px 32px; padding: 14px 12px 16px; }
+.shot { min-width: min(300px, 100%); max-width: 100%; display: flex; flex-direction: column; gap: 8px; }
+.shot > div:first-child { width: 0; min-width: 100%; }
+.shot h3 { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.shot small { display: block; font-size: 11px; line-height: 16px; color: var(--soft); overflow-wrap: anywhere; }
+.shot > div + div { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 14px 24px; }
+.version { max-width: 100%; }
+.version > div:not(.pair) { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; width: 0; min-width: 100%;
+  font-size: 12px; line-height: 20px; }
+.version b { font-weight: 600; overflow-wrap: anywhere; }
+.pair { display: grid; grid-template-columns: repeat(2, minmax(0, max-content)); gap: 10px; }
+.pair figure { margin: 0; min-width: 0; }
+.pair figcaption { font-size: 12px; line-height: 18px; color: var(--soft); }
+.pic { display: block; box-sizing: border-box; max-width: 100%; border: 0; padding: 0; margin: 1px; background: var(--ground);
+  box-shadow: 0 0 0 1px var(--line); cursor: zoom-in; }
+.pic:hover { box-shadow: 0 0 0 2px var(--blue); }
+.pic img { display: block; max-width: 100%; }
+.sized img { width: 100%; height: 100%; }
+.shots details { border-top: 1px solid var(--faint); padding: 8px 12px 12px; font-size: 13px; }
+.shots summary { cursor: pointer; }
+.side.shots .name { font-weight: 700; }
+html:has(.viewer[open]) { overflow: hidden; }
+.viewer { box-sizing: border-box; width: calc(100vw - 24px); height: calc(100dvh - 24px); max-width: none; max-height: none;
+  padding: 0; border: 0; border-radius: 8px; background: #fff; color: var(--ink); overflow: hidden; }
+.viewer[open] { display: flex; flex-direction: column; }
+.viewer::backdrop { background: rgba(31, 35, 40, .7); }
+.viewer > div:first-child { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 8px 12px; font-size: 13px;
+  border-bottom: 1px solid var(--line); }
+.viewer strong { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+.viewer span { color: var(--soft); }
+.viewer button { border: 0; border-radius: 6px; padding: 5px 14px; background: #eff2f5; font-weight: 600; }
+.viewer button[aria-pressed=true] { background: var(--ink); color: #fff; }
+.viewer button:last-child { margin-left: auto; }
+.stage { flex: 1; min-height: 0; overflow: auto; display: flex; background: var(--ground); }
+.stage > div { margin: auto; padding: 12px; display: grid; justify-items: start; align-items: start; cursor: pointer; }
+.stage img { grid-area: 1 / 1; display: block; box-shadow: 0 0 0 1px var(--line); }
+.stage img[data-off] { visibility: hidden; }
+
 /* end of the page */
 footer { border-top: 1px solid var(--line); padding-top: 10px; display: flex; flex-wrap: wrap; justify-content: space-between;
   align-items: flex-start; gap: 6px 24px; font-size: 13px; }
@@ -181,6 +222,9 @@ footer strong { font-weight: 600; }
   .notes { border-radius: 0 0 5px 5px; border-top: 1px solid var(--faint); padding: 8px 12px; display: flex; flex-direction: column; gap: 8px; }
   .notes .card { position: static; }
   .none { padding: 0; }
+}
+@media (max-width: 600px) {
+  .pair { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 820px) {
   nav { display: none; }
@@ -203,10 +247,16 @@ const TEXT = {
     guessed: 'Ordine e livelli sono ricavati dal nome e dalla dimensione dei file.',
     tests: 'Questa PR non cambia codice dell’app: qui sotto ci sono i test.',
     nothing: 'Niente da leggere: la PR cambia solo i file elencati qui sotto.',
+    onlyShots: 'Nessun codice da leggere: qui sotto ci sono gli screenshot.',
+    shots: 'Screenshot', before: 'Prima', after: 'Dopo', added: 'Nuovo', close: 'Chiudi', enlarge: 'Ingrandisci',
+    swap: 'Clic o frecce: prima e dopo. Esc: chiudi.', gone: (n) => `${n} senza immagine`,
+    shotKinds: { changed: ['cambiato', 'cambiati'], new: ['nuovo', 'nuovi'], deleted: ['rimosso', 'rimossi'],
+      renamed: ['solo rinominato', 'solo rinominati'] },
+    noShot: { budget: 'Non mostrati, la pagina peserebbe troppo', unread: 'Non letti', deleted: 'Rimossi', renamed: 'Solo rinominati' },
     howMuch: 'Quanto leggere', levels: ['Critici', '+ Medi', 'Tutto'], level: ['Critico', 'Medio', 'Secondario'],
     help: ['Solo la logica che decide il comportamento.', 'Critici più i file che meritano uno sguardo.',
-      'Schermate comprese. Mai test e supporto ai test, documentazione e immagini.'],
-    helpTests: 'Test compresi. Mai documentazione, immagini e file generati.',
+      'Schermate comprese. Mai test e supporto ai test, documentazione e icone.'],
+    helpTests: 'Test compresi. Mai documentazione, icone e file generati.',
     left: (f, l) => f ? `${f} file, ${l === 1 ? '1 riga' : `${l} righe`} da leggere` : 'Letto tutto', empty: 'Nessun file',
     keys: ['livello', 'nota', 'visto'], list: 'File da leggere', seen: (n, of) => `Visti ${n} di ${of}`, mark: 'Visto',
     markOne: (f) => `Segna come visto ${f}`, fold: (f, open) => `${open ? 'Chiudi' : 'Apri'} ${f}`,
@@ -247,10 +297,16 @@ const TEXT = {
     guessed: 'Order and levels are guessed from the name and size of the files.',
     tests: 'This PR changes no product code: what you see here are its tests.',
     nothing: 'Nothing to read: the PR only changes the files listed below.',
+    onlyShots: 'No code to read: the screenshots are below.',
+    shots: 'Screenshots', before: 'Before', after: 'After', added: 'New', close: 'Close', enlarge: 'Enlarge',
+    swap: 'Click or arrows: before and after. Esc: close.', gone: (n) => `${n} without an image`,
+    shotKinds: { changed: ['changed', 'changed'], new: ['new', 'new'], deleted: ['removed', 'removed'],
+      renamed: ['only renamed', 'only renamed'] },
+    noShot: { budget: 'Not shown, the page would be too heavy', unread: 'Not read', deleted: 'Removed', renamed: 'Only renamed' },
     howMuch: 'How much to read', levels: ['Critical', '+ Medium', 'Everything'], level: ['Critical', 'Medium', 'Minor'],
     help: ['Only the logic that decides the behaviour.', 'Critical, plus the files worth a glance.',
-      'Screens included. Never tests and their support, docs and images.'],
-    helpTests: 'Tests included. Never docs, images and generated files.',
+      'Screens included. Never tests and their support, docs and icons.'],
+    helpTests: 'Tests included. Never docs, icons and generated files.',
     left: (f, l) => f ? `${f === 1 ? '1 file' : `${f} files`}, ${l === 1 ? '1 line' : `${l} lines`} to read` : 'All read',
     empty: 'No files',
     keys: ['level', 'note', 'seen'], list: 'Files to read', seen: (n, of) => `Seen ${n} of ${of}`, mark: 'Seen',
@@ -548,6 +604,107 @@ function buildFile(f) {
   f.side.title = f.path;
 }
 
+// ---- screenshots
+
+// `section` and `side` make it a stop of the page like a file, whatever the filter; null when the PR has none.
+const SHOTS = PR.screenshots;
+const TALLEST = 400;
+// An image is given to the browser only when the reader comes near it.
+const lazy = new IntersectionObserver((all) => {
+  for (const { target, isIntersecting } of all) if (isIntersecting) {
+    lazy.unobserve(target);
+    target.firstChild.src = SHOTS.images[target.dataset.image].src;
+  }
+}, { rootMargin: '1500px 0px' });
+const counts = () => Object.entries(T.shotKinds).filter(([k]) => SHOTS.counts[k])
+  .map(([k, names]) => `${SHOTS.counts[k]} ${names[SHOTS.counts[k] === 1 ? 0 : 1]}`).join(', ');
+
+const shotName = (group, shot) => [group.name, shot.label].filter(Boolean).join(', ');
+
+function pictures(group, shot) {
+  const names = shot.images.length > 1 ? [T.before, T.after] : [T.added];
+  return shot.images.map((n, i) => {
+    const image = SHOTS.images[n], img = el('img'), b = press('pic', () => enlarge(group, shot, names, i), img);
+    img.alt = `${names[i]}: ${shotName(group, shot)}`;
+    b.dataset.image = n;
+    b.title = T.enlarge;
+    if (!image.h) img.style.maxHeight = `${TALLEST}px`;
+    else {
+      b.classList.add('sized');
+      b.style.width = `${Math.round(image.w * Math.min(1, TALLEST / image.h))}px`;
+      b.style.aspectRatio = `${image.w} / ${image.h}`;
+    }
+    lazy.observe(b);
+    return el('figure', '', el('figcaption', '', names[i]), b);
+  });
+}
+
+function buildShots() {
+  const groups = SHOTS.groups.map((g) => {
+    const alone = g.shots.length === 1 && !g.shots[0].old;
+    return el('div', 'shot', el('div', '', el('h3', '', g.name), el('small', '', `${g.dir} `, alone ? link(g.shots[0].link, 'GitHub') : null)),
+      el('div', '', ...g.shots.map((s) => el('div', 'version', alone ? null : el('div', '', s.label ? el('b', '', s.label) : null,
+        s.old ? el('span', 'state', T.renamed(s.old)) : null, link(s.link, 'GitHub')), el('div', 'pair', ...pictures(g, s))))));
+  });
+  const whys = Object.entries(T.noShot).map(([k, name]) => [name, SHOTS.named.filter((s) => s.why === k)]).filter(([, all]) => all.length);
+  const named = whys.length ? el('details', '', el('summary', '', T.gone(SHOTS.named.length)), el('div', 'out', ...whys.map(([name, all]) =>
+    el('div', '', el('strong', '', `${name}: ${all.length}`),
+      ...all.map((s) => el('div', '', link(s.link, s.old ? `${s.old} → ${s.path}` : s.path))))))) : null;
+  if (named) named.open = SHOTS.named.length <= 12;
+  SHOTS.section = el('section', 'shots open', el('div', 'head', el('div', '', el('h2', '', T.shots), el('span', 'state',
+    counts() + (SHOTS.counts.budget + SHOTS.counts.unread ? `, ${T.gone(SHOTS.named.length)}` : '')))),
+    groups.length ? el('div', 'all', ...groups) : null, named);
+  SHOTS.section.id = 'shots';
+  SHOTS.section.setAttribute('aria-label', T.shots);
+  SHOTS.side = el('div', 'side shots', press('', () => goTo(SHOTS), el('span', 'name', T.shots), el('span', 'about', counts())));
+}
+
+// One screenshot as large as the window allows. Before and after lie on each other at the same scale: what moves is the change.
+const viewer = el('dialog', 'viewer');
+let swap = null, fit = null;
+function enlarge(group, shot, names, first) {
+  const all = shot.images.map((n, i) => {
+    const img = el('img');
+    img.alt = `${names[i]}: ${shotName(group, shot)}`;
+    img.src = SHOTS.images[n].src;
+    img.addEventListener('load', () => fit && fit());
+    return img;
+  });
+  const tabs = names.length > 1 ? names.map((name, i) => press('', () => show(i), name)) : [];
+  const stage = el('div', 'stage', el('div', '', ...all));
+  let at = first;
+  const show = (i) => {
+    at = i;
+    all.forEach((img, k) => img.toggleAttribute('data-off', k !== i));
+    tabs.forEach((b, k) => b.setAttribute('aria-pressed', String(k === i)));
+  };
+  swap = () => {
+    if (!tabs.length) return;
+    show(1 - at);
+    tabs[at].focus();
+  };
+  fit = () => {
+    const w = Math.max(...all.map((i) => i.naturalWidth)), h = Math.max(...all.map((i) => i.naturalHeight));
+    const scale = Math.min(2, (stage.clientWidth - 24) / w, Math.max((stage.clientHeight - 24) / h, 320 / w));
+    if (w) for (const i of all) i.style.width = `${i.naturalWidth * scale}px`;
+  };
+  stage.firstChild.addEventListener('click', () => tabs.length ? swap() : viewer.close());
+  viewer.setAttribute('aria-label', shotName(group, shot));
+  viewer.replaceChildren(el('div', '', el('strong', '', shotName(group, shot)), ...tabs,
+    tabs.length ? el('span', '', T.swap) : null, press('', () => viewer.close(), T.close)), stage);
+  show(first);
+  viewer.showModal();
+  if (tabs.length) tabs[first].focus();
+  fit();
+}
+viewer.addEventListener('close', () => { swap = fit = null; viewer.replaceChildren(); });
+viewer.addEventListener('keydown', (e) => {
+  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' || !swap) return;
+  swap();
+  e.preventDefault();
+});
+addEventListener('resize', () => fit && fit());
+
 const bar = el('div', 'bar'), nav = el('nav'), main = el('main');
 const seenText = el('span', 'num'), seenBar = el('i'), helpText = el('span', 'help'), more = el('span', 'more');
 const moreText = el('span'), moreButton = press('', () => setLevel(+moreButton.dataset.level));
@@ -562,12 +719,19 @@ function buildPage() {
   document.body.classList.toggle('bare', !FILES.some((f) => f.cards.length));
   const first = el('div', '', el('h1', '', `${PR.title} `, el('span', '', `#${PR.number}`)), el('span', 'by', T.by(PR.author, PR.head)),
     link(PR.url, T.open));
+  if (SHOTS) {
+    buildShots();
+    const a = el('a', '', `${T.shots}: ${counts()}`);
+    a.href = '#shots';
+    a.addEventListener('click', (e) => { e.preventDefault(); goTo(SHOTS); });
+    first.append(a);
+  }
   if (PR.review && COMMENTS.length) {
     const b = press('tag', nextComment, T.review(COMMENTS.length));
     b.title = T.reviewHelp;
     first.append(b);
   } else if (PR.review) first.append(el('span', 'tag', T.review(0)));
-  const notices = [PR.mode === 'tests' && T.tests, PR.guessed && FILES.length && T.guessed, !FILES.length && T.nothing].filter(Boolean);
+  const notices = [PR.mode === 'tests' && T.tests, PR.guessed && FILES.length && T.guessed, !FILES.length && (SHOTS ? T.onlyShots : T.nothing)].filter(Boolean);
   const top = el('header', 'top', first, PR.summary ? el('p', '', PR.summary) : null,
     GENERAL.length ? el('div', 'general', ...GENERAL.map(cardView)) : null,
     notices.length ? el('p', 'notice', notices.join(' ')) : null);
@@ -582,9 +746,9 @@ function buildPage() {
   FILES.forEach(buildFile);
   nav.setAttribute('aria-label', T.list);
   seenText.setAttribute('aria-live', 'polite');
-  nav.append(el('div', 'progress', seenText, el('span', '', seenBar)), ...FILES.map((f) => f.side));
-  main.append(...FILES.map((f) => f.section), footer());
-  document.body.append(top, ...(FILES.length ? [bar] : []), el('div', 'page', ...(FILES.length ? [nav] : []), main));
+  nav.append(el('div', 'progress', seenText, el('span', '', seenBar)), ...(SHOTS ? [SHOTS.side] : []), ...FILES.map((f) => f.side));
+  main.append(...FILES.map((f) => f.section), ...(SHOTS ? [SHOTS.section] : []), footer());
+  document.body.append(top, ...(FILES.length ? [bar] : []), el('div', 'page', ...(FILES.length ? [nav] : []), main), viewer);
 }
 
 function footer() {
@@ -593,7 +757,7 @@ function footer() {
   const list = el('div', 'out', ...kinds.map(([names, all]) => el('div', '', el('strong', '', `${names[0]}: ${all.length}`),
     ...all.map((s) => el('div', '', s.old ? `${s.old} → ${s.path}` : s.path)))), FILES.length ? el('span', '', T.inside) : null);
   const details = el('details', '', el('summary', '', kinds.length ? T.out(PR.skipped.length, summary) : T.outNone), list);
-  details.open = !FILES.length;
+  details.open = !FILES.length && !SHOTS;
   more.append(moreText, moreButton);
   return el('footer', '', details, more);
 }
@@ -673,7 +837,7 @@ function setCurrent(f) {
   else if (s.offsetTop < nav.scrollTop) nav.scrollTop = s.offsetTop - 16;
 }
 function track() {
-  const list = shown();
+  const list = [...shown(), ...(SHOTS ? [SHOTS] : [])];
   if (lock && list.includes(current)) return;
   let at = list[0] || null;
   for (const f of list) if (f.section.getBoundingClientRect().top <= bar.offsetHeight + 60) at = f;
@@ -690,16 +854,16 @@ function goTo(f) { setCurrent(f); scrollToY(y(f.section) - bar.offsetHeight); }
 // A new filter keeps the file being read where it is, or moves to the next one when the filter hides it.
 function setLevel(n) {
   if (n === level) return;
-  const at = FILES.indexOf(current), top = current ? y(current.section) - scrollY : 0;
-  let keep = null;
-  if (current && scrollY > 200 && top < bar.offsetHeight + 400) {
+  const was = current, at = FILES.indexOf(was), top = was ? y(was.section) - scrollY : 0;
+  let keep = was === SHOTS ? was : null;
+  if (at >= 0 && scrollY > 200 && top < bar.offsetHeight + 400) {
     keep = FILES.slice(at).find((f) => f.level <= n) || FILES.slice(0, at).reverse().find((f) => f.level <= n);
   }
   if (keep !== current && active && active.file) active = null;
   level = n;
   save();
   update();
-  if (keep) { setCurrent(keep); scrollToY(y(keep.section) - (keep === FILES[at] ? top : bar.offsetHeight)); } else track();
+  if (keep) { setCurrent(keep); scrollToY(y(keep.section) - (keep === was ? top : bar.offsetHeight)); } else track();
 }
 function toggle(f) {
   f.seen = f.folded = !f.seen;
@@ -764,12 +928,12 @@ main.addEventListener('mouseover', (e) => {
 });
 main.addEventListener('mouseleave', () => paint(active ? [active] : []));
 document.addEventListener('keydown', (e) => {
-  if (e.metaKey || e.ctrlKey || e.altKey || !FILES.length) return;
+  if (e.metaKey || e.ctrlKey || e.altKey || !FILES.length || viewer.open) return;
   const k = e.key.toLowerCase();
   if (k === '1' || k === '2' || k === '3') setLevel(+k);
   else if (k === 'j') step(1);
   else if (k === 'k') step(-1);
-  else if (k === 'v' && current && !e.repeat) toggle(current);
+  else if (k === 'v' && current && current !== SHOTS && !e.repeat) toggle(current);
   else return;
   e.preventDefault();
 });
