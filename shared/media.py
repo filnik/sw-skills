@@ -365,6 +365,8 @@ def prices(refresh):
                   ("music, 30 s", "sonilo_music", 30), ("effect, 2 s", "mirelo_text_to_sfx_2", 2),
                   ("one spoken line", "seed_audio_1_5", None), ("one spoken line", "seed_audio", None)]
         a = list(ex.map(lambda x: cost([x[1], "--prompt", "Welcome, let us begin."] + (["--duration", x[2]] if x[2] else [])), sounds))
+    if not any(v.values()) or not any(i.values()):
+        sys.exit("no quotes: the CLI is signed out or offline; the saved list is unchanged")
     num = lambda x: "-" if x is None else f"{x:g}"
     text = [f"# Higgsfield prices, {datetime.now():%Y-%m-%d %H:%M}", "",
             "Credits from the CLI, discounts of the day included. Models that need extra inputs for a quote are left out.", "",

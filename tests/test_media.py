@@ -27,7 +27,9 @@ cmd = " ".join(a[:2])
 if cmd == "model get":
     print(json.dumps({"params": [{"name": "duration"}, {"name": "aspect_ratio"}, {"name": "generate_audio", "default": True},
                                  {"name": "draft"}, {"name": "resolution", "enum": ["480p", "1080p"]}]}))
+elif cmd == "model list": print(json.dumps([{"job_type": "vid", "type": "video"}, {"job_type": "img", "type": "image"}]))
 elif cmd == "generate cost":
+    if mode == "offline": print("network error", file=sys.stderr); sys.exit(1)
     if "bad" in a: print("Error: Unknown params: bad", file=sys.stderr); sys.exit(1)
     print(json.dumps({"credits": 10}))
 elif cmd == "account status": print(json.dumps({"credits": 100}))
@@ -130,6 +132,14 @@ class Media(unittest.TestCase):
         _, text = self.media("log")
         self.assertRegex(text, r"m +2 +20\.00 +10\.0 +10\.0")
         self.assertIn("he looks down", text)
+
+    def test_prices_offline_keep_the_saved_list(self):
+        (self.dir / "home").mkdir()
+        self.assertIn("| vid | 10 | 10 | 10 |", self.media("prices")[1])
+        saved = (self.dir / "home/higgsfield-prices.md").read_text()
+        (self.dir / "mode").write_text("offline")
+        self.assertEqual(self.media("prices", "--refresh")[0], 1)
+        self.assertEqual((self.dir / "home/higgsfield-prices.md").read_text(), saved)
 
     def test_warnings(self):
         spec = {"duration": {}, "aspect_ratio": {}, "draft": {}, "generate_audio": {"default": True}}
