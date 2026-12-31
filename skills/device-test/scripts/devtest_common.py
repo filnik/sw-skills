@@ -145,7 +145,7 @@ def load_pack(block: dict, packs: Path = PACKS, named=None, top=None) -> tuple:
 
 # Machine-wide keys, the same for every app: where leases live, the phones and their gear, the signing team.
 PHONE_KEYS = ("state_dir", "ios.state_dir", "ios.team_id", "phones", "accessories", "default_for", "pair_partners",
-              "notifier", "session_dirs", "plug_in_text")
+              "notifier", "session_dirs", "plug_in_text", "install_prompt_text", "install_refused_text")
 
 
 def _common(values: list):

@@ -9,17 +9,21 @@ import shlex
 import signal
 import subprocess
 import sys
+import threading
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from devtest_common import (Blocked, Fail, app_dir, app_id, build_provenance, build_receipt_file, cfg, crash_verdict,
+from devtest_common import (NAMES, Blocked, Fail, app_dir, app_id, build_provenance, build_receipt_file, cfg, crash_verdict,
                             device_dir, file_sha256, fresh_db_dir, grep_lines, hhmm, launch_rules, load_json,
-                            load_receipt, need, provenance, read_since, run, save_json, save_receipt, set_mark, short,
+                            load_receipt, need, notify, provenance, read_since, run, save_json, save_receipt, set_mark, short,
                             source_archive, stale_reason, text, wait_log, worktree_changed_at)
 
 ALLOW_BUTTONS = ("com.android.permissioncontroller:id/permission_allow_foreground_only_button",
                  "com.android.permissioncontroller:id/permission_allow_button")
+INSTALL_PROMPT = re.compile(r"AdbInstallActivity|packageinstaller", re.I)  # Xiaomi's prompt, then stock Android's
+INSTALL_REFUSED = "INSTALL_FAILED_USER_RESTRICTED"
+INSTALL_RETRY = 60  # seconds for the person to reach the phone before the prompt is asked again
 
 
 class Node:
@@ -576,12 +580,14 @@ class Android:
 
     def wake(self) -> None:
         """Screen on and kept on for long waits (a phone that is not powered over USB is not held by
-        stayon alone), lock screen dismissed. `lease release` puts the original screen timeout back."""
+        stayon alone), lock screen dismissed. `lease release` puts back the screen timeout and the
+        stay-awake-while-charging setting it found, and turns the screen off."""
         timeout = self.sh("settings get system screen_off_timeout")
+        saved = self.dir / "screen_timeout.json"
+        if not saved.exists():
+            save_json(saved, {"screen_off_timeout": timeout if timeout.isdigit() else None,
+                              "stay_on": self.sh("settings get global stay_on_while_plugged_in")})
         if timeout.isdigit() and int(timeout) < 600000:
-            saved = self.dir / "screen_timeout.json"
-            if not saved.exists():
-                save_json(saved, {"screen_off_timeout": timeout})
             self.sh("settings put system screen_off_timeout 1800000")
         self.sh("svc power stayon usb")
         self.sh("input keyevent KEYCODE_WAKEUP")
@@ -598,13 +604,28 @@ class Android:
         if (self.dir / "metered.json").exists():  # a run that died with the Wi-Fi marked metered
             notes.append(self.metered(False))
         saved = self.dir / "screen_timeout.json"
-        original = load_json(saved, {}).get("screen_off_timeout")
+        original = load_json(saved, {})
         if not original:
             return "; ".join(notes)
-        self.sh("settings put system screen_off_timeout %s" % original)
-        self.sh("svc power stayon false")
+        timeout, stay_on = original.get("screen_off_timeout"), str(original.get("stay_on") or "0")
+        if timeout:
+            self.sh("settings put system screen_off_timeout %s" % timeout)
+            notes.append("screen timeout back to %ss" % (int(timeout) // 1000))
+        # Left on, a phone that charges on the desk never goes dark, whatever its timeout says.
+        self.sh("settings put global stay_on_while_plugged_in %s" % (stay_on if stay_on.isdigit() else "0"))
         saved.unlink()
-        return "; ".join(notes + ["screen timeout back to %ss" % (int(original) // 1000)])
+        return "; ".join(notes)
+
+    def screen_off(self) -> str:
+        """The last thing `lease release` does: the phone is left dark. KEYCODE_SLEEP only turns a screen off, while
+        the power key would turn a dark one on."""
+        try:
+            self.sh("input keyevent KEYCODE_SLEEP")
+            time.sleep(1)
+            awake = "mWakefulness=Awake" in self.sh("dumpsys power | grep mWakefulness=")
+        except Blocked:
+            return "screen not turned off: %s is not reachable" % self.alias
+        return "the screen is still on: turn it off by hand" if awake else "screen off"
 
     def launch(self, env=None, wait_screen=None, restart: bool = False, timeout: float = 60) -> str:
         rules, env = launch_rules("android"), env or cfg("default_env")
@@ -946,6 +967,39 @@ class Android:
             "artifact_sha256": file_sha256(apk), **build_provenance(source, provenance(top))})
         return "BUILD SUCCESSFUL in %.1f min: %s" % ((time.time() - started) / 60, apk)
 
+    def _watch_install_prompt(self, done: threading.Event) -> None:
+        """While an install runs: the first time the phone asks for it, calls the person at the Mac."""
+        while not done.wait(1):
+            try:
+                if INSTALL_PROMPT.search(self.sh("dumpsys window | grep mCurrentFocus", timeout=10)):
+                    notify((cfg("install_prompt_text") or "Accept the install on the %(phone)s now: the prompt closes by "
+                            "itself in a few seconds") % {"phone": NAMES.get(self.alias, self.alias)})
+                    return
+            except (Blocked, OSError):
+                continue  # one reading missed: the install itself says what went wrong
+
+    def install_apk(self, apk: Path, timeout: float):
+        """adb install over the present app. Some phones (Xiaomi) ask to accept each install over USB in a prompt that
+        closes by itself after a few seconds, and closing means refused: the person is called while it is still open,
+        and a refused or missed prompt is asked once more after a pause. Nothing here taps it."""
+        for attempt in (1, 2):
+            self.sh("input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard")  # a prompt on a dark screen is seen by nobody
+            done = threading.Event()
+            watcher = threading.Thread(target=self._watch_install_prompt, args=(done,), daemon=True)
+            watcher.start()
+            try:
+                r = self.adb("install", "-r", "-t", str(apk), timeout=timeout)
+            finally:
+                done.set()
+                watcher.join(30)
+            if INSTALL_REFUSED not in text(r) or attempt == 2:
+                return r
+            print("(%s refused the install: asked the person at the Mac, trying again in %ds)" % (
+                self.alias, INSTALL_RETRY), file=sys.stderr, flush=True)
+            notify((cfg("install_refused_text") or "The %(phone)s did not accept the install: it asks again in "
+                    "%(wait)ds, keep it at hand") % {"phone": NAMES.get(self.alias, self.alias), "wait": INSTALL_RETRY})
+            time.sleep(INSTALL_RETRY)
+
     def install(self, top: Path) -> str:
         apk = top / need("android.apk")
         if not apk.exists():
@@ -953,9 +1007,10 @@ class Android:
         # A 581 MB APK over Wi-Fi exceeded 300s.
         # Keep the USB budget; wireless streaming needs time without uninstalling the app.
         install_timeout = 1200 if ":" in self.transport else 300
-        r = self.adb("install", "-r", "-t", str(apk), timeout=install_timeout)
+        r = self.install_apk(apk, install_timeout)
         if "Success" not in r.stdout:
-            raise Blocked("adb install failed: %s" % short(text(r), 300))
+            raise Blocked("adb install failed: %s%s" % (short(text(r), 300), "" if INSTALL_REFUSED not in text(r) else (
+                " (nobody accepted the install on the phone, or its developer options do not allow installs over USB)")))
         for p in cfg("android.permissions") or []:
             self.sh("pm grant %s android.permission.%s 2>/dev/null" % (self.app, p))
         self.stop_capture()

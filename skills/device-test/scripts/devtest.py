@@ -297,7 +297,10 @@ def dispatch(a) -> int:
             if accessory:
                 return 0
             dev = make_device(a.device)
-            note = dev.restore_screen() if dev.platform == "android" else dev.stop_tools()
+            if dev.platform == "android":
+                note = "; ".join(n for n in (dev.restore_screen(), dev.screen_off()) if n)
+            else:
+                note = dev.stop_tools()
             if note:
                 say(note)
         return 0

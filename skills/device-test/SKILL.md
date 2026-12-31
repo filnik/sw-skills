@@ -60,7 +60,11 @@ devtest command to `sandbox.excludedCommands`.
 4. A phone or accessory leased by another session: ask the user before taking it; the runner never forces a lease. A phone that
    is not connected: devtest posts a notification asking to plug it in (the pack's `notifier`) and waits up to
    5 min (`DEVTEST_PLUG_WAIT`, `0` fails at once).
-5. Hand actions (plugging in, a network switch on iOS) are asked through the pack's notifier, never assumed.
+5. Hand actions (plugging in, a network switch on iOS, accepting an install on a phone that asks for it, as Xiaomi
+   does) are asked through the pack's notifier at the moment they are needed, never assumed. `install` and `deploy`
+   call the user by themselves while the install prompt is open; a plan that installs with plain `adb` says to do it.
+6. When the phones are no longer needed their screens are off: `lease release` does it. A report that leaves one on
+   goes back to the runner, unless only the user can turn it off: then tell them.
 
 ## Test plan (main session → runner)
 
@@ -97,7 +101,7 @@ evidence: <state_dir>/runs/…/iphone/step-3.{png,ui.txt,log}
 not tested: … (why)
 scenario: <path> (new|changed|unchanged)
 flows: <added or changed, or unchanged>
-cleanup: <what the run created and deleted, or "nothing created">
+cleanup: <what the run created and deleted, or "nothing created"> · screens off
 ```
 
 Relay it to the user in their language. Open the evidence only for a FAIL whose line does not explain it. A report

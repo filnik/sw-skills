@@ -20,11 +20,12 @@ its instructions give, which may go in front of a devtest call.
 ## Rules
 
 1. **Lease first.** `$D --device ALIAS lease acquire --note <ticket> --ttl 2h`, and `lease release` at the end, also
-   after a failure. A lease held by someone else is BLOCKED: wait or report it, never `--force` it. Sessions that do
-   not use devtest cannot see leases: check `$D devices` before installing. Shared gear that is not a phone (the
-   pack's `accessories`, a 360 camera) is leased the same way, `--device x3`; a pack flow that joins or connects to
-   it calls `lease_accessory(alias)`, which leases it for the run (released when `run` ends) or stops BLOCKED while
-   another session holds it. Lease it yourself only to keep it across reruns.
+   after a failure: it puts the phone's screen settings back and **turns the screen off**. A lease held by someone
+   else is BLOCKED: wait or report it, never `--force` it. Sessions that do not use devtest cannot see leases: check
+   `$D devices` before installing. Shared gear that is not a phone (the pack's `accessories`, a 360 camera) is
+   leased the same way, `--device x3`; a pack flow that joins or connects to it calls `lease_accessory(alias)`,
+   which leases it for the run (released when `run` ends) or stops BLOCKED while another session holds it. Lease it
+   yourself only to keep it across reruns.
 2. **A phone that is not connected** is not a reason to stop: every command that touches it asks the user to plug it
    in (the pack's notifier) and waits up to 5 min (`DEVTEST_PLUG_WAIT`), so give that call a timeout above 300000.
    BLOCKED "nobody did within" → report it, do not switch phones on your own.
@@ -54,7 +55,11 @@ its instructions give, which may go in front of a devtest call.
     report, not to fix. Never weaken an assertion to make it pass; if the expectation itself is wrong, say so.
 11. **Clean up.** Last step of every run, also after a FAIL or BLOCKED: delete what the run created (test data in
     the app, files on the phone, screenshots on the computer) and say so in the report. Keep a FAIL's evidence
-    files only until your report names them.
+    files only until your report names them. Every phone is left with its screen off: `lease release` prints
+    `screen off`. When it prints that the screen is still on or was left to Auto-Lock, say so in the `cleanup` line.
+    A phone driven with plain `adb`, or woken again after the release, gets
+    `adb -s SERIAL shell input keyevent KEYCODE_SLEEP` as the last command (never the power key, which turns a dark
+    screen on). First put back any other setting you changed to keep it awake (Auto-Lock on an iPhone).
 12. **No new iOS simulators.** When the plan allows a simulator (no free phone), use only the one the pack names.
     Never create one or install a runtime: no `xcrun simctl create`, no tool that allocates a device by itself
     (an automation CLI's `start` without an explicit device creates one when none is free). Busy or missing is
@@ -154,6 +159,14 @@ Android
   it there. logcat shows debug lines too.
 - `launch` wakes the phone. A phone that is not powered over USB is not kept awake by `stayon usb`: while leased its
   screen timeout is raised to 30 minutes, and `lease release` restores it (do release). A PIN-locked phone is BLOCKED.
+- **A phone that asks to accept each install** (Xiaomi): its prompt closes by itself after a few seconds, and
+  closing means refused (`INSTALL_FAILED_USER_RESTRICTED`). `install` and `deploy` call the person through the
+  pack's notifier while the prompt is still open, and after a refusal they say so and ask once more a minute later;
+  refused twice is BLOCKED. A refusal makes that call last over ten minutes at worst: run it in the background. For
+  an install made with plain `adb install`, do the same by hand: run it in the background, look every second for
+  `AdbInstallActivity` in `adb -s SERIAL shell "dumpsys window | grep mCurrentFocus"`, and run the pack's `notifier`
+  command with the text as soon as it shows. Never tap the prompt or change the setting behind it: accepting is the
+  person's.
 - adb over Wi-Fi (`adb tcpip 5555` + `adb connect ip:5555`) is found by the phone's serial and keeps its alias, lease
   and state; `devices` shows `wifi ip:port`. Steps that turn the Wi-Fi off are BLOCKED over Wi-Fi: run those over
   USB, or use `d.isolate(True)` when the app only has to be kept away from the server.
@@ -177,6 +190,16 @@ iOS (a physical iPhone over USB, driven through WebDriverAgent)
   pack's hooks and wait for the app's own log line. Attended runs only.
 - A passcode prompt on the first WDA start, or an unpaired phone, needs the user
   (`xcrun devicectl manage pair --device <UDID>`). Keep the phone charging: at low battery WDA dies repeatedly.
+- **A locked iPhone with no passcode is unlocked from the Mac, with no gesture and nobody at the phone:**
+  1. `xcrun devicectl device info lockState --device <UDID>` must say `passcodeRequired: false`. If it says true, stop:
+     the user types the passcode, never look for it or guess it.
+  2. `xcrun devicectl device process launch --device <UDID> com.apple.Preferences` opens Settings and unlocks the screen.
+  3. `GET /wda/locked` must now be false (`devtest --device <alias> wda` first, when WDA does not answer).
+
+  Seen on 29/12 on an iPhone 16 (iOS 26.3) in StandBy, the full-screen clock a charging phone shows when it lies on its
+  side: 12 swipes through WDA `/actions`, sideways and from the bottom edge, did nothing, this worked at once. To keep
+  the phone from locking again during a long plan, note the values, turn StandBy off and the rotation lock on, set
+  Auto-Lock to Never, and put all three back at the end.
 - A notification banner can take a tap meant for the app: the run then reports BLOCKED with that app in front.
 
 ## Final message
@@ -190,5 +213,5 @@ evidence: <paths, only for FAIL>
 not tested: <what and why, if anything>
 scenario: <path> (new|changed|unchanged)
 flows: <added or changed, or unchanged>
-cleanup: <what was deleted, or "nothing created">
+cleanup: <what was deleted, or "nothing created"> · screens off <or which phone was left on, and why>
 ```

@@ -705,12 +705,24 @@ class IOS:
         return host
 
     def stop_tools(self) -> str:
-        """`lease release`: the session is over, so WebDriverAgent, the console capture and both port forwards stop."""
+        """`lease release`: the session is over, so the screen goes off, and WebDriverAgent, the console capture and
+        both port forwards stop. Only WebDriverAgent can turn the screen off, so that comes first."""
         names = ("wda", "forward", "baa-forward", "console")
         running = [n for n in names if idev.alive(idev.load_pids(self.ch).get(n))]
+        notes = [self.screen_off()]
         for name in names:
             idev.stop(self.ch, name)
-        return "stopped %s" % ", ".join(running) if running else ""
+        return "; ".join(notes + (["stopped %s" % ", ".join(running)] if running else []))
+
+    def screen_off(self) -> str:
+        if not (idev.wda_up(self.ch) and idev.serves(self.ch)):  # the port may still serve another iPhone
+            return "screen left to Auto-Lock: WebDriverAgent is not running"
+        try:
+            idev.http(self.ch, "POST", "/wda/lock", {}, 20)
+            locked = idev.http(self.ch, "GET", "/wda/locked", None, 10).get("value") is True
+        except (OSError, ValueError) as e:  # URLError and HTTPError are OSErrors
+            return "screen left to Auto-Lock: %s" % short(str(e), 120)
+        return "screen off" if locked else "the screen is still on: turn it off by hand"
 
     # ------------------------------------------------------------------------------------ build
 

@@ -57,6 +57,92 @@ def test_android_nodes_and_selectors_and_listing():
     assert dev.src("save")[1:] == [l for l in lines[1:] if "save" in l.lower()]
 
 
+def android(answers, sent):
+    """An Android driver whose shell answers from a dict (first key found in the command) and records every command."""
+    dev = A.Android.__new__(A.Android)
+    dev.alias, dev.serial, dev.transport, dev.dir = "phone", "S", "S", Path(tempfile.mkdtemp())
+    dev.keyguard_showing = lambda: False
+    dev.sh = lambda cmd, timeout=60: sent.append(cmd) or next((v for k, v in answers.items() if k in cmd), "")
+    return dev
+
+
+def test_a_released_phone_gets_its_settings_back_and_goes_dark():
+    for before, timeout_back in (({"get system": "30000", "get global": "0"}, True),
+                                 ({"get system": "1800000", "get global": "null"}, False),
+                                 ({"get system": "30000", "get global": "7"}, True)):
+        sent = []
+        dev = android({**before, "mWakefulness": "mWakefulness=Asleep"}, sent)
+        dev.wake()
+        dev.wake()
+        assert sum("get global" in c for c in sent) == 1, "the second wake must not record the runner's own setting"
+        sent.clear()
+        dev.restore_screen()
+        assert ("settings put system screen_off_timeout 30000" in sent) == timeout_back
+        stay_on = before["get global"] if before["get global"].isdigit() else "0"
+        assert "settings put global stay_on_while_plugged_in " + stay_on in sent, "or a charging phone never goes dark"
+        assert not (dev.dir / "screen_timeout.json").exists()
+        assert dev.screen_off() == "screen off" and "input keyevent KEYCODE_SLEEP" in sent
+    assert "still on" in android({"mWakefulness": "mWakefulness=Awake"}, []).screen_off()
+    old = android({}, sent := [])  # saved by the version that did not record the charging setting
+    C.save_json(old.dir / "screen_timeout.json", {"screen_off_timeout": "30000"})
+    old.restore_screen()
+    assert "settings put global stay_on_while_plugged_in 0" in sent
+    gone = android({}, [])
+    gone.sh = mock.Mock(side_effect=C.Blocked("not reachable"))
+    assert "not reachable" in gone.screen_off(), "an unplugged phone does not turn a release into BLOCKED"
+
+
+def installing(prompt, outputs):
+    """install_apk on a phone that shows `prompt` while each adb install runs; returns (result, notifications, tries)."""
+    calls, sent, tries, outputs = [], [], [], list(outputs)
+    dev = android({"mCurrentFocus": prompt}, sent)
+
+    def adb(*args, timeout=60):
+        tries.append(args)
+        for _ in range(100):  # as long as the prompt needs to be seen
+            if any("mCurrentFocus" in c for c in sent):
+                break
+            A.time.sleep(0.02)
+        return SimpleNamespace(stdout=outputs.pop(0), stderr="", returncode=0)
+
+    dev.adb = adb
+    with mock.patch.object(A, "notify", calls.append), mock.patch.object(A, "INSTALL_RETRY", 0), \
+            contextlib.redirect_stderr(io.StringIO()):
+        result = dev.install_apk(Path("app.apk"), 5)
+    assert not any("input tap" in c for c in sent), "the prompt is the person's to answer"
+    return result, calls, tries
+
+
+def test_an_install_prompt_calls_the_person_once_and_a_refusal_is_asked_once_more():
+    xiaomi = "mCurrentFocus=Window{1 u0 com.miui.securitycenter/com.miui.permcenter.install.AdbInstallActivity}"
+    refused = "Failure [INSTALL_FAILED_USER_RESTRICTED: Install canceled by user]"
+    result, calls, tries = installing(xiaomi, ["Success"])
+    assert result.stdout == "Success" and len(tries) == 1 and len(calls) == 1 and "Accept the install" in calls[0]
+    result, calls, tries = installing("mCurrentFocus=Window{1 u0 com.example.app/.Main}", ["Success"])
+    assert len(tries) == 1 and calls == [], "a phone that asks nothing calls nobody"
+    result, calls, tries = installing(xiaomi, [refused, "Success"])
+    assert result.stdout == "Success" and len(tries) == 2 and sum("did not accept" in c for c in calls) == 1
+    result, calls, tries = installing(xiaomi, [refused, refused])
+    assert "USER_RESTRICTED" in result.stdout and len(tries) == 2, "asked twice, never more"
+    result, calls, tries = installing(xiaomi, ["Failure [INSTALL_FAILED_VERSION_DOWNGRADE]"])
+    assert len(tries) == 1, "only a refusal is asked again"
+
+
+def test_an_iphone_goes_dark_before_its_tools_stop_and_only_through_its_own_webdriveragent():
+    dev = I.IOS.__new__(I.IOS)
+    dev.ch, dev.alias = object(), "iphone"
+    for up, serves, locked, expected in ((True, True, True, "screen off"), (True, True, False, "still on"),
+                                         (True, False, True, "Auto-Lock"), (False, True, True, "Auto-Lock")):
+        log = []
+        with mock.patch.object(W, "wda_up", lambda ch: up), mock.patch.object(W, "serves", lambda ch: serves), \
+                mock.patch.object(W, "load_pids", lambda ch: {}), mock.patch.object(W, "alive", lambda pid: False), \
+                mock.patch.object(W, "stop", lambda ch, name: log.append("stop " + name)), \
+                mock.patch.object(W, "http", lambda ch, method, path, *a: log.append(path) or {"value": locked}):
+            assert expected in dev.stop_tools()
+        assert ("/wda/lock" in log) == (up and serves), "another iPhone's WebDriverAgent must not be told to lock"
+        assert "stop wda" in log and (not (up and serves) or log.index("/wda/lock") < log.index("stop wda"))
+
+
 def test_ios_locators():
     assert I.IOS.query("login.submit") == ("accessibility id", "login.submit")
     assert I.IOS.query("text:Sign in") == ("predicate string", "label == 'Sign in' OR value == 'Sign in'")
