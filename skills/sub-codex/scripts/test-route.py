@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Checks quota-route.py's hour weights per account and its route: Codex up to 70%, then fast or slow; from 95% and over budget to Claude only if
 # Claude has margin (week at most 60%, 5 hours under 50%); Codex used up always to Claude. Then the ladder, the
-# parallel runs and the route line's wording from the sub_codex config, and the fast tier free until the promo ends.
+# parallel runs and the route line's wording from the sub_codex config, and the tier over budget.
 import importlib.util, json, os, subprocess, sys, tempfile, time
 from datetime import datetime
 
@@ -25,24 +25,19 @@ for name, codex_used, codex_spare, claude, expected in [
     print(f"{'ok  ' if got == expected else 'FAIL'} {name}")
     fail |= got != expected
 
-# OpenAI's promo: through 31/12/2026 the fast tier also over budget, but only below 95%; then the budget decides again.
-qr.spare = lambda w, now: -20
-for name, used, when, expected in [
-    ("Codex 75% over budget on 31/12/2026: fast", 75.0, datetime(2026, 12, 31, 18).timestamp(), "fast"),
-    ("Codex 96% over budget on 31/12/2026: default", 96.0, datetime(2026, 12, 31, 18).timestamp(), "default"),
-    ("Codex 75% over budget on 1/1/2027: default", 75.0, datetime(2027, 1, 1, 9).timestamp(), "default"),
+# The tier, and the route line that agrees with it: fast up to 70%, above it only within budget.
+for name, used, codex_spare, expected, why in [
+    ("Codex 60% over budget", 60.0, -20, "fast", "Codex under 70%"),
+    ("Codex 75% within budget", 75.0, 5, "fast", "fast tier, within budget"),
+    ("Codex 75% over budget", 75.0, -20, "default", "slower tier"),
+    ("Codex 96% over budget", 96.0, -20, "default", "slower tier"),
 ]:
-    got = qr.tier({"used": used, "reset": when + 86400}, when)
-    print(f"{'ok  ' if got == expected else 'FAIL'} {name}")
-    fail |= got != expected
-
-# The route line agrees with the tier: over budget during the promo it says fast, not the slower tier.
-when = datetime(2026, 12, 20, 12).timestamp()
-for name, used, expected in [("promo, 75% over budget: fast tier", 75.0, "fast tier over budget"),
-                             ("promo, 96% over budget: slower tier", 96.0, "slower tier")]:
-    got = qr.route({"used": used, "reset": when + 86400}, None, when)[1]
-    print(f"{'ok  ' if got.startswith(expected) else 'FAIL'} route {name}" + ("" if got.startswith(expected) else f": {got}"))
-    fail |= not got.startswith(expected)
+    qr.spare = lambda w, now, s=codex_spare: s
+    w = {"used": used, "reset": now + 86400}
+    got, line = qr.tier(w, now), qr.route(w, None, now)[1]
+    ok = got == expected and line.startswith(why)
+    print(f"{'ok  ' if ok else 'FAIL'} tier: {name}: {expected}" + ("" if ok else f": {got}, {line}"))
+    fail |= not ok
 
 # Hour weights per account: the personal one is the work one turned round, with the weekend at 2. The week of 6/12
 # (51% used, mostly on the weekend) is tight with the work weights and not with the personal ones.

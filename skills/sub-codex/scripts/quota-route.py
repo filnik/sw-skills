@@ -20,12 +20,6 @@ WEEK = 7 * 86400
 CODEX_MAX = 100       # Codex weekly usage from which it counts as used up
 FAST_ALWAYS = 70      # Codex weekly usage up to which sub-codex always runs on the fast tier
 FAST_SLACK = 1.5      # points the fast tier may overshoot at the reset (~one hour of work): Claude covers the rest
-# OpenAI's promo: the fast tier at no extra cost through 31/12/2026. Over budget it keeps the fast tier only below
-# CODEX_RESERVE: on this account the logs do not show it cheaper (the week to 2/12, ~70% fast, cost 96% of the week
-# before per weighted token) and the catalog still says "increased usage". fast-cost-watch.py stays silent in this
-# period: its reason is known.
-FAST_FREE_FROM = datetime(2026, 11, 25, 11, 52).timestamp()
-FAST_FREE_UNTIL = datetime(2027, 1, 1).timestamp()
 ASTRA_MIN_SPARE = 5   # sub-codex's --important runs go to Astra, any day, while the spare stays at least this
 CODEX_RESERVE = 95    # Codex weekly usage from which, over budget, the work goes to Claude if Claude has margin
                       # (the user, 8/12: use Codex up, keep it for the connectors only from 95%)
@@ -193,9 +187,7 @@ def fast_tier(w, now):
 
 
 def tier(w, now):
-    # fast within budget; during the promo also over budget, but only below CODEX_RESERVE, in case it is not free
-    promo = now < FAST_FREE_UNTIL and w["used"] < CODEX_RESERVE
-    return "fast" if promo or fast_tier(w, now) else "default"
+    return "fast" if fast_tier(w, now) else "default"
 
 
 def astra(w, now):
@@ -264,8 +256,6 @@ def route(codex, claude, now):
         return "codex", "Codex under 70% of its week, fast tier"
     if fast_tier(codex, now):
         return "codex", "fast tier, within budget"
-    if tier(codex, now) == "fast":
-        return "codex", "fast tier over budget, OpenAI's promo until 31/12"
     if codex["used"] >= CODEX_RESERVE and claude_margin(claude):
         return "claude", "Codex kept for its connectors, Claude has margin"
     return "codex", "slower tier, over budget"

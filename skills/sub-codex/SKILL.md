@@ -173,16 +173,13 @@ Options:
   `FAST_ALWAYS` (70%, in `quota-route.py`). Above that it stays fast while, at this week's pace, Codex reaches its
   reset going over by at most `FAST_SLACK` (about an hour of work), and uses the default tier otherwise or when the
   usage cannot be read. It is decided again at every run, so a fast tier that spends too much switches itself off.
-  Until 31/12/2026 (`FAST_FREE_UNTIL`, OpenAI's promo of a fast tier at no extra cost) it stays fast also over
-  budget, but only below `CODEX_RESERVE` (95%): on this account the logs do not show the fast tier cheaper.
   Callers pass nothing for it. `--fast` forces the fast tier: only when the user asks for speed.
 - Fast tier cost watch: once a day the quota hook starts `scripts/fast-cost-watch.py` in the background. It notifies
   the user (`ds-notify`, or a macOS notification without it; once per finding, kept only when the notification went
   out) when the model catalog stops saying that the most used model's fast tier uses more quota, or when a week costs
   at most 60% of the last week on the same model and tier (10 points each at least, that pair half of the tokens).
   It reads the compressed (`.jsonl.zst`, Python 3.14+) and archived sessions too, and Codex's weekly window wherever
-  it sits. It stays silent between `FAST_FREE_FROM` and `FAST_FREE_UNTIL`, the known reason: a new known reason goes
-  there. Log and state in `~/.cache/codex-fast-watch/`; `--dry` prints the measurements without notifying.
+  it sits. It leaves out the periods in its `KNOWN` list, whose cost has a known reason: a new one goes there. Log and state in `~/.cache/codex-fast-watch/`; `--dry` prints the measurements without notifying.
 - `--needs-codex`: the run uses a connector only Codex has (`codex_only`) or the user insists on Codex: it stays on
   Codex while Codex is in reserve.
 - `--important`: an implementation, code review or merge-conflict run. While Astra is on (§Astra) on `gpt-6.3-astra`

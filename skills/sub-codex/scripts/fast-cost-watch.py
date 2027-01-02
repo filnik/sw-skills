@@ -3,8 +3,7 @@
 # - the model catalog Codex downloads stops saying that the fast tier of the most used model uses more quota;
 # - this week's quota per token is well below the last comparable week's (same main model and tier).
 # Each one notifies the user once (ds-notify, or a macOS notification without it), and only outside the periods with
-# a known reason (FAST_FREE_FROM..FAST_FREE_UNTIL in quota-route.py). --dry prints the measurements, notifies and
-# saves nothing.
+# a known reason (KNOWN). --dry prints the measurements, notifies and saves nothing.
 import collections, importlib.util, json, shutil, subprocess, sys, time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -25,7 +24,8 @@ STATE = Path.home() / ".cache" / "codex-fast-watch" / "state.json"
 spec = importlib.util.spec_from_file_location("qr", Path(__file__).with_name("quota-route.py"))
 qr = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(qr)
-KNOWN = [(qr.FAST_FREE_FROM, qr.FAST_FREE_UNTIL)]
+# Periods whose cost has a known reason, left out of the comparison; one older than LOOKBACK days can go.
+KNOWN = [(datetime(2026, 11, 25, 11, 52).timestamp(), datetime(2027, 1, 1).timestamp())]  # OpenAI's free fast tier
 
 TEXT = {
     "Italian": {
