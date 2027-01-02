@@ -1,14 +1,15 @@
 # Which model, and how to ask it
 
-For `create-image` and `create-video`. Checked on 29 December 2026; models and discounts change every few weeks, so
-the credits of a take always come from `media.py quote`, never from here. When this file is more than two months old,
-or a model is missing from `media.py prices`, check the current leaderboards before trusting the picks.
+For `create-image`, `create-video` and `create-sound`. Checked on 29 December 2026, sound on 31 December; models and
+discounts change every few weeks, so the credits of a take always come from `media.py quote`, never from here. When this
+file is more than two months old, or a model is missing from `media.py prices`, check the current leaderboards before
+trusting the picks.
 
 ## Picks
 
 One video model covers most needs. The others are exceptions, each with its reason.
 
-| Need | Model | Credits (29/12) |
+| Need | Model | Credits (29/12, sound 31/12) |
 |---|---|---|
 | Any picture, first try and often the final one | Codex's image tool | none |
 | Photo or edit that needs an exact ratio, 2K, or runs where Codex may not work | `nano_banana_3`, `resolution` 2k | 0.75 |
@@ -21,8 +22,9 @@ One video model covers most needs. The others are exceptions, each with its reas
 | Speech that must follow a given voice file, or many references | `seedance_2_6_flash`; `seedance_2_5` 480p if it fails | 1.5 a second at 720p; 3 |
 | Copying the movement of another video | `happy_wan` | 2 a second at 720p |
 | Big fast body movement that Kling 4.5 deforms | `kling4_0` | 2.5 a second at 720p |
-| Sound effect, 5 s | `mirelo_text_to_sfx_2`; `num_variants` 4 only for a sound that carries the scene | 2.4; 9.5 |
-| Voice line | `seed_audio_1_5`, or `text2speech_v2` for a chosen voice | 0.2-0.4 |
+| Short sounds, several versions of one (hits, slaps, creature noises) | `seed_audio_1_5`, several in one take; chosen by ear over Mirelo on 31/12 for a slap and a cartoon scuffle, creature noises **not yet judged by ear** | 0.5 a take of about 7 sounds |
+| One effect that carries the scene (splash, crash, wings) | `mirelo_text_to_sfx_2`, 2 s, `num_variants` 2 to 4 | 0.63 a second for each variant |
+| Voice line | `seed_audio_1_5`, or `text2speech_v2` for a chosen voice | 0.2-0.5, by the length of the text |
 | Music bed | `sonilo_music` for the draft, `elevenlabs_music_v2_5` if it is the subject | 2; 4.4 for 30 s |
 
 **Kling's 1 and 2.5 are a launch discount until 3 January 2027; the list price is 2 and 7.75.** After that day quote a
@@ -67,8 +69,24 @@ Say what happens, in order, in positive words.
   -c copy -an out.mp4`.
 - Keep the clip's own sound when it is speech or one simple shot. Otherwise voice, music and effects are separate files,
   so each can be changed alone.
-- Effects: "Close microphone, completely dry, starts immediately." `media.py run` prints when the sound starts: cut the
-  silence before it.
+- **Effects: name the sound, its material and its character**, not the scene, and one kind of sound per prompt. Then
+  "Close microphone, completely dry, starts immediately." Mirelo has a `negative_prompt` ("music, speech, background
+  noise"), used in all our takes; one seller of the model calls it weak and puts the exclusions in the prompt. Not
+  compared here.
+- **Mirelo SFX 2.0** is paid by the second, variants included, with no discount for four. Always check the end
+  (`sound.py events`): of four 1 s variants of a slap (2.5 credits), three put a slap in the last 160 ms and two of
+  those were cut off by the end of the file; three usable slaps in all. Five slaps asked in 3 s (1.9) gave three, the
+  last cut off. Ask 2 s for a sound of 1. Often a faint noise stays under the sound, about 50 dB down, partly low hum;
+  `sound.py cut` lowers the hum. In the 27/12 round for a board game the user took 6 of its 10 sounds (goose, hedgehog,
+  splash, bones, wings, a hit with feathers) and kept the old ones for frog, rabbit, turtle and a jingle.
+- **Seed Audio 1.5** is paid by the characters of the prompt, about 0.55 credits per 100, whatever the length of the
+  sound: write short. "Sound effects only, dry, close. Five short wet cartoon slaps, a pause after each." (0.48) gave
+  seven separate sounds on pure silence, none cut off, and four goose honks asked gave seven too; 240 characters quote
+  about 1.3. It returns more sounds than asked and longer pauses. On 31/12 the user preferred it by ear to Mirelo for a
+  frog's wet slap and a 4 s dust-cloud scuffle; its goose honks have no verdict yet. With a recording as
+  `audio-references` it failed twice, both refunded.
+- Not on Higgsfield: ElevenLabs' sound effects model, first in the one editorial ranking found (November 2026, Mirelo
+  second). There is no public blind test for effects, so the user's ear is the only ranking that counts.
 - Music models take no reference recording, and ignore "no fade-out": cut on the bar and cross-fade.
 - The assistant cannot hear. Ask the user one precise question ("is the click at 0:03 too loud?").
 - Music that will be published: read the licence of the plan and the model before generating.

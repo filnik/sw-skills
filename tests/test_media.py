@@ -39,6 +39,8 @@ elif cmd == "generate create":
     print(json.dumps([{"id": str(uuid.uuid4())}]))
 elif cmd == "generate wait":
     if mode == "slow": print("timed out", file=sys.stderr); sys.exit(1)
+    if mode in ("failed", "nsfw", "canceled"):
+        print(f'Error: job {a[2]} ended with status "{mode}"', file=sys.stderr); sys.exit(1)
     print(json.dumps({"id": a[2], "status": "completed", "result_url": "file://" + d + "/0/0.mp4"}))
 '''
 
@@ -112,6 +114,28 @@ class Media(unittest.TestCase):
         code, text = self.media("run", str(self.takes), "--max", "0")
         self.assertEqual((code, self.sent()), (0, 1), text)
 
+    def test_a_job_that_ended_badly_is_told_so_and_never_sent_again(self):
+        for status in ("failed", "nsfw", "canceled"):
+            self.write({"name": status})
+            before = self.sent() if (self.dir / "calls").exists() else 0
+            (self.dir / "mode").write_text(status)
+            code, text = self.media("run", str(self.takes), "--max", "10")
+            self.assertEqual((code, self.sent() - before), (1, 1), text)
+            self.assertIn(f"{status}: {status.upper()}", text)
+            self.assertIn("account transactions", text)
+            self.assertNotIn("still working", text)
+            self.assertEqual(json.loads((self.dir / f"{status}.json").read_text())["status"], status)
+            (self.dir / "mode").write_text("")
+            code, text = self.media("run", str(self.takes), "--max", "10")
+            self.assertEqual((code, self.sent() - before), (1, 1), text)
+            self.assertIn(f"{status}: {status.upper()}", text)
+            self.assertIn("give the take a new name", text)
+        self.write({"name": "failed", "prompt": "changed"})
+        sent = self.sent()
+        code, text = self.media("run", str(self.takes), "--max", "10")
+        self.assertEqual((code, self.sent()), (1, sent), text)
+        self.assertIn("new name", text)
+
     def test_every_variant_paid_for_is_fetched(self):
         self.write({"name": "s", "params": {"num_variants": 2, "generate_audio": False}})
         code, text = self.media("run", str(self.takes), "--max", "10")
@@ -137,6 +161,9 @@ class Media(unittest.TestCase):
         (self.dir / "home").mkdir()
         self.assertIn("| vid | 10 | 10 | 10 |", self.media("prices")[1])
         saved = (self.dir / "home/higgsfield-prices.md").read_text()
+        self.assertIn("| effect, 1 s, 4 variants | mirelo_text_to_sfx_2 | 10 |", saved)
+        asked = [c for c in map(json.loads, (self.dir / "calls").read_text().splitlines()) if c[2:3] == ["seed_audio_1_5"]]
+        self.assertEqual([len(c[c.index("--prompt") + 1]) for c in asked], [100])
         (self.dir / "mode").write_text("offline")
         self.assertEqual(self.media("prices", "--refresh")[0], 1)
         self.assertEqual((self.dir / "home/higgsfield-prices.md").read_text(), saved)

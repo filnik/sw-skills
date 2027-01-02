@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Paid takes on the Higgsfield CLI: quote, run, collect, log. Used by create-image and create-video. Stdlib only;
-needs `higgsfield` (signed in), `ffmpeg` and `ffprobe`. Every command but `log` and `mark` needs the network.
+"""Paid takes on the Higgsfield CLI: quote, run, collect, log. Used by create-image, create-video and create-sound. Stdlib
+only; needs `higgsfield` (signed in), `ffmpeg` and `ffprobe`. Every command but `log` and `mark` needs the network.
 
     media.py prices [--refresh]             today's credits per model, sound included (kept 24 hours)
     media.py quote TAKES.json               credits of every take with its exact settings, warnings, balance; spends nothing
@@ -12,8 +12,8 @@ needs `higgsfield` (signed in), `ffmpeg` and `ffprobe`. Every command but `log` 
 
 TAKES.json: {"takes": [{"name": "a", "model": "kling_4_5_preview", "prompt": "...",
                         "params": {"draft": true, "duration": 5, "start-image": "first.png"}}]}
-Files land beside TAKES.json: <name>.json (the state), <name>.<ext>, <name>-sheet.jpg. A take that is done, or already
-sent, is never sent again: a rerun only waits for it. A changed take needs a new name.
+Files land beside TAKES.json: <name>.json (the state), <name>.<ext>, <name>-sheet.jpg. A take that is done, failed or
+already sent is never sent again: a rerun only waits for what is still working. A changed take needs a new name.
 """
 import hashlib
 import json
@@ -28,6 +28,7 @@ from pathlib import Path
 
 HOME = Path(os.environ.get("MEDIA_HOME") or Path.home() / ".claude")
 PRICES, LOG = HOME / "higgsfield-prices.md", HOME / "media-log.jsonl"
+ENDED = ("failed", "nsfw", "canceled")
 UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 PARALLEL, WAIT = 8, "25m"
 SOUND = ("generate_audio", "sound")
@@ -232,8 +233,10 @@ def collect(folder, s):
         data, err = hf("generate", "wait", job, "--timeout", WAIT, "--quiet", timeout=1600)
         r = next((x for x in rows(data) if isinstance(x, dict)), {})
         if r.get("status") != "completed" or not r.get("result_url"):
-            s.update(status=r.get("status") if r.get("status") in ("failed", "nsfw", "canceled") else "sent",
-                     error=err or r.get("status") or "not finished")
+            # `wait` prints no JSON for a job that ended badly: its status is only in the error text
+            said = re.search(r'ended with status "(\w+)"', err)
+            status = said.group(1) if said else r.get("status")
+            s.update(status=status if status in ENDED else "sent", error=err or status or "not finished")
             save(folder, s)
             return s
         urls.append(r["result_url"])
@@ -287,6 +290,8 @@ def run(path, limit):
             ok = False
             print(f"  {s.get('error')}" + {
                 "unclear": "\n  it may have been charged: look for it in `higgsfield generate list`, then rename the take to send it again",
+                **dict.fromkeys(ENDED, "\n  it will not be sent again; whether the credits came back is in `higgsfield account transactions`."
+                                       " To try again, give the take a new name"),
                 "sent": f"\n  still working or unreachable (jobs {', '.join(s['jobs'])}): run the same command again, it only waits",
             }.get(s["status"], ""))
     sys.exit(0 if ok else 1)
@@ -361,10 +366,14 @@ def prices(refresh):
         vids = [(m, r) for m in kinds["video"] for r in sizes]
         v = dict(zip(vids, ex.map(lambda a: cost([a[0], "--prompt", "x", "--duration", 10, "--resolution", a[1]]), vids)))
         i = dict(zip(kinds["image"], ex.map(lambda m: cost([m, "--prompt", "x"]), kinds["image"])))
-        sounds = [("music, 30 s", "elevenlabs_music_v2_5", 30), ("music, 30 s", "elevenlabs_music_v2", 30),
-                  ("music, 30 s", "sonilo_music", 30), ("effect, 2 s", "mirelo_text_to_sfx_2", 2),
-                  ("one spoken line", "seed_audio_1_5", None), ("one spoken line", "seed_audio", None)]
-        a = list(ex.map(lambda x: cost([x[1], "--prompt", "Welcome, let us begin."] + (["--duration", x[2]] if x[2] else [])), sounds))
+        line = "Sound effects only, dry, close. " + "Five short wet cartoon slaps, a pause after each. " * 2
+        by_length = ["--prompt", line[:100]]           # paid by the characters of the prompt, not by the seconds
+        sounds = [(what, m, ["--prompt", "x", "--duration", *more]) for what, m, *more in (
+                      ("music, 30 s", "elevenlabs_music_v2_5", 30), ("music, 30 s", "elevenlabs_music_v2", 30),
+                      ("music, 30 s", "sonilo_music", 30), ("effect, 2 s", "mirelo_text_to_sfx_2", 2),
+                      ("effect, 1 s, 4 variants", "mirelo_text_to_sfx_2", 1, "--num_variants", 4))]
+        sounds += [("prompt of 100 characters, any length of sound", m, by_length) for m in ("seed_audio_1_5", "seed_audio")]
+        a = list(ex.map(lambda x: cost([x[1], *x[2]]), sounds))
     if not any(v.values()) or not any(i.values()):
         sys.exit("no quotes: the CLI is signed out or offline; the saved list is unchanged")
     num = lambda x: "-" if x is None else f"{x:g}"
